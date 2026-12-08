@@ -17,6 +17,7 @@ import type {
   MetricWindow,
   Pattern,
   PlatformConnection,
+  PublishingApp,
   PublishingConfig,
   Run,
   RunStatus,
@@ -672,6 +673,49 @@ export const DEFAULT_PUBLISHING_CONFIG: PublishingConfig = {
 export async function getPublishingConfig(): Promise<PublishingConfig> {
   const settings = await getSettings();
   return { ...DEFAULT_PUBLISHING_CONFIG, ...(settings.publishing_config ?? {}) };
+}
+
+/* ---------------------------------------------------- publishing app setup */
+
+export async function getPublishingApp(
+  platform: SocialPlatform
+): Promise<PublishingApp | null> {
+  const store = await getStore();
+  return store.findOne<PublishingApp>("publishing_apps", { eq: { platform } });
+}
+
+export async function listPublishingApps(): Promise<PublishingApp[]> {
+  const store = await getStore();
+  return store.list<PublishingApp>("publishing_apps", {
+    order: [{ column: "platform", ascending: true }],
+  });
+}
+
+export async function savePublishingApp(input: {
+  platform: SocialPlatform;
+  client_id: string;
+  client_secret: string;
+}): Promise<PublishingApp> {
+  const store = await getStore();
+  return store.upsert<PublishingApp>(
+    "publishing_apps",
+    {
+      id: crypto.randomUUID(),
+      ...input,
+      created_at: now(),
+      updated_at: now(),
+    },
+    "platform"
+  );
+}
+
+export async function deletePublishingApp(
+  platform: SocialPlatform
+): Promise<void> {
+  const existing = await getPublishingApp(platform);
+  if (!existing) return;
+  const store = await getStore();
+  await store.remove("publishing_apps", existing.id);
 }
 
 /* --------------------------------------------------- platform connections */

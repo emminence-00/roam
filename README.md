@@ -1,5 +1,7 @@
 # Roam: Your Autonomous AI Growth Agent
 
+ ![Home Screen Mockup](assets/home_ss.png).
+
 Roam is designed to handle your Instagram and TikTok growth loop autonomously. It’s not just a script; it’s a proactive growth partner that scouts audience demand, breaks down viral mechanics, drafts experiments, waits for your final approval before publishing, measures outcomes (+24h, +72h, +7d), and then rewrites its strategy based on real-world results.
 
 ***
@@ -125,5 +127,3 @@ Type naturally or use `/` in the composer:
 
 ### Demo Mode
 Use **Fast-forward demo** in the top bar (or `⌘K` → `fast-forward demo`) to seed sample data, record a `+24h` **`mocked`** metric, run **Reflector** to write a new lesson, and trigger **Strategist** to draft the next post.
-
-**Demo Assets:** Visual assets, including `home_ss.png`.
