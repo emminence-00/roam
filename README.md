@@ -126,4 +126,4 @@ Type naturally or use `/` in the composer:
 ### Demo Mode
 Use **Fast-forward demo** in the top bar (or `⌘K` → `fast-forward demo`) to seed sample data, record a `+24h` **`mocked`** metric, run **Reflector** to write a new lesson, and trigger **Strategist** to draft the next post.
 
-**Demo Assets:** Visual assets, including `home_ss.png`, are located in `assets/home_ss.png`.
+**Demo Assets:** Visual assets, including `home_ss.png`.

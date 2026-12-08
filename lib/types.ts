@@ -267,6 +267,19 @@ export interface PlatformConnection {
   updated_at: string;
 }
 
+/**
+ * OAuth app credentials entered in Settings → Platforms. `client_secret` is
+ * AES-256-GCM encrypted at rest and is never sent back to the browser.
+ */
+export interface PublishingApp {
+  id: string;
+  platform: SocialPlatform;
+  client_id: string;
+  client_secret: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export type ScheduledPostStatus =
   | "pending"
   | "running"

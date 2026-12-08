@@ -10,9 +10,9 @@ import {
   savePattern,
   saveSignal,
   saveToolResult,
+  setAngleScore,
   updateExperiment,
   updateSettings,
-  upsertAngleScore,
 } from "@/lib/db";
 
 async function ensureDemoSeeded() {
@@ -55,8 +55,8 @@ async function ensureDemoSeeded() {
     });
     signalId = s1.id;
 
-    await upsertAngleScore("diagnose_hidden_culprit", 3, true);
-    await upsertAngleScore("aesthetic_cafe_broll", 0, false);
+    await setAngleScore("diagnose_hidden_culprit", 3, 1, true);
+    await setAngleScore("aesthetic_cafe_broll", 0, 3, false);
   }
 
   const existingPatterns = await listRecentPatterns(2);

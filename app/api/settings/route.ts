@@ -40,6 +40,7 @@ function sanitizePublishingConfig(input: unknown): PublishingConfig | null {
   const privacy = raw.tiktok_privacy_level;
 
   return {
+    app_url: str(raw.app_url),
     default_platforms: platforms,
     tiktok_privacy_level:
       typeof privacy === "string" && TIKTOK_PRIVACY.includes(privacy as TikTokPrivacyLevel)

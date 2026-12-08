@@ -656,6 +656,7 @@ export async function deleteCreative(id: string): Promise<void> {
 /* ------------------------------------------------------------ publishing cfg */
 
 export const DEFAULT_PUBLISHING_CONFIG: PublishingConfig = {
+  app_url: null,
   default_platforms: ["instagram", "tiktok"],
   tiktok_privacy_level: null,
   tiktok_post_mode: "DIRECT_POST",
