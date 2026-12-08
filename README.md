@@ -10,8 +10,8 @@ Roam runs its own growth loop on a schedule—scouting audience demand, decompos
 
 1. **Scout (`0 */6 * * *`)** — Searches demand signals using 2+ tools (`reddit_search`, `hashtag_suggestions`), validates evidence, and decomposes 3 viral creative patterns (`{emotion, mechanic, format, why_it_works}`).
 2. **Strategist (`0 9 * * *`)** — Reads memory (last 10 lessons, top 5 & bottom 3 `angle_scores`, recent signals & patterns) and drafts up to `daily_post_cap` experiments: ~80% **exploit** (best angles) and ~20% **explore** (`explore_random` + `outside_category`). Posts interactive Approval Cards in chat.
-3. **Publisher (`*/10 * * * *`)** — Publishes **only approved** experiments that are due via Upload-Post (`instagram` and `tiktok` only, with idempotency keys).
-4. **Analyst (`0 */3 * * *`)** — Pulls `+24h / +72h / +7d` post analytics from Upload-Post, combines UTM clicks and manual sales, and saves `metrics`.
+3. **Publisher (`*/10 * * * *`)** — Publishes **only approved** experiments that are due (`instagram` and `tiktok` only, with idempotency keys), plus any Studio creatives whose scheduled time has arrived. Roam talks to the platform APIs directly.
+4. **Analyst (`0 */3 * * *`)** — Pulls `+24h / +72h / +7d` post analytics straight from Instagram, TikTok and YouTube, combines UTM clicks and manual sales, and saves `metrics` with `source: "platform"`.
 5. **Reflector (after Analyst)** — Compares each measured result to baseline, writes a structured lesson (`what_happened`, `why`, `change_next`), updates `angle_scores`, and promotes explore angles that beat baseline.
 
 ---
@@ -20,10 +20,11 @@ Roam runs its own growth loop on a schedule—scouting audience demand, decompos
 
 - **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS v4
 - **Database:** Supabase (Postgres)
+- **Storage:** Cloudflare R2 (S3-compatible) for uploaded product photos & footage
 - **LLM & Tool Use:** Multi-provider layer — NVIDIA NIM (default), Anthropic, or any OpenAI-compatible endpoint — with strict JSON + single parse-failure retry
 - **Vision:** NVIDIA NIM vision-language models score draft creatives (`review_creative`)
 - **Scheduling & Durable Jobs:** Inngest
-- **Social Publishing & Analytics:** Upload-Post SDK (`upload-post`, restricted to `instagram` & `tiktok`)
+- **Social Publishing & Analytics:** Self-hosted backend (`lib/publishing/`) — OAuth connections Roam owns, direct Instagram Graph / TikTok Content Posting / YouTube Data API calls, encrypted tokens, and an in-database scheduler
 
 ---
 
@@ -71,13 +72,24 @@ Create `.env.local` in the project root (see `.env.example`):
 NVIDIA_API_KEY=nvapi-...
 # ANTHROPIC_API_KEY=sk-ant-...
 
-# Upload-Post API (server-side only)
-UPLOAD_POST_API_KEY=up_...
-UPLOAD_POST_PROFILE=your_upload_post_profile
+# Self-hosted publishing (OAuth apps you own)
+ROAM_TOKEN_SECRET=long-random-string
+INSTAGRAM_APP_ID=...
+INSTAGRAM_APP_SECRET=...
+TIKTOK_CLIENT_KEY=...
+TIKTOK_CLIENT_SECRET=...
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
 
 # Supabase (Postgres)
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_ANON_KEY=eyJ...
+
+# Cloudflare R2 (uploaded photos & footage)
+R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+R2_BUCKET=roam
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
 
 # Inngest (cron + durable multi-step jobs)
 INNGEST_EVENT_KEY=your_inngest_event_key
@@ -100,7 +112,7 @@ NEXT_PUBLIC_APP_URL=http://localhost:3000
 2. **Initialize Supabase database**
 
    Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor.  
-   Already have a database? Run [`supabase/migrations/20261208000100_add_model_config.sql`](./supabase/migrations/20261208000100_add_model_config.sql) to add the `settings.model_config` column.  
+   Already have a database? Run the files in [`supabase/migrations/`](./supabase/migrations) in order. The latest, `20261208000300_add_platform_connections.sql`, adds the self-hosted publishing tables and the `platform` metric source.  
    Optionally run [`supabase/seed.sql`](./supabase/seed.sql) to seed the demo niche (`indie coffee gear & home espresso rituals`), sample signals, patterns, and a ready-to-measure experiment.
 
 3. **Start the app**

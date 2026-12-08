@@ -10,7 +10,7 @@ tool_results(id, source, payload, created_at)  -- every external result gets an 
 signals(id, text, type[question|unmet_need|overlooked], label[measured|inferred|unknown], source_ids, created_at)
 patterns(id, niche, emotion, mechanic, format, why_it_works, source_ids)
 experiments(id, signal_id, pattern_id, variant[exploit|explore_random|outside_category], hypothesis, draft_json, utm_url, status[draft|awaiting_approval|approved|scheduled|published|measured|rejected], upload_job_id, scheduled_for)
-metrics(id, experiment_id, window[24h|72h|7d], data_json, source[upload_post|manual|mocked])
+metrics(id, experiment_id, window[24h|72h|7d], data_json, source[platform|manual|mocked])
 lessons(id, experiment_id, what_happened, why, change_next, label, source_ids)
 angle_scores(angle_key, wins, losses)
 
@@ -20,7 +20,7 @@ Context assembly: settings, last 10 lessons, top 5 and bottom 3 angle_scores, re
 
 3. TOOL REGISTRY (lib/tools/)
 Interface Tool { name, description, schema, run(input) }. The agent picks tools. Adding a tool must not change agent.ts.
-Tools: reddit_search, hashtag_suggestions (Upload-Post suggestions), decompose_trend (LLM: emotion, mechanic, format, why_it_works), generate_image, create_draft, request_approval, schedule_post (Upload-Post SDK, platforms only ["instagram","tiktok"], reject others, idempotency key, API key server-side), get_analytics (Upload-Post), read_memory, write_lesson, finish.
+Tools: reddit_search, hashtag_suggestions (Roam's own model), decompose_trend (LLM: emotion, mechanic, format, why_it_works), generate_image, create_draft, request_approval, schedule_post (self-hosted platform APIs, platforms only ["instagram","tiktok"], reject others, idempotency key, encrypted OAuth tokens server-side), get_analytics (platform APIs), read_memory, write_lesson, finish.
 
 4. EVIDENCE VALIDATOR
 Every insight and lesson is {claim, label, source_ids}. Before saving, validate: "measured" requires source_ids that exist in tool_results or metrics; otherwise downgrade to "inferred". Never show a mocked metric without a visible "mocked" tag.

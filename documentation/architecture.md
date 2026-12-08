@@ -7,9 +7,11 @@ Roam is organized into four thin layers:
 1. **Persistence (`supabase/schema.sql`, `lib/db.ts`)**
    - `settings`: Active niche, brand profile JSON, `autonomy_level` (default `2`), `daily_post_cap`, `daily_token_budget`, `kill_switch`.
    - `runs` & `run_steps`: Every agent invocation creates a `runs` row (`running | paused | stopped | done | failed`) and logs each tool call to `run_steps`.
-   - `tool_results`: Immutable store for external tool payloads (`reddit_search`, `upload_post_hashtags`, `generate_image`, `upload_post_publish`, `upload_post_analytics`).
+   - `tool_results`: Immutable store for external tool payloads (`reddit_search`, `hashtag_suggestions`, `generate_image`, `platform_publish`, `platform_analytics`).
+   - `platform_connections`: One encrypted OAuth connection per platform (`instagram | tiktok | youtube`). Access/refresh tokens are AES-256-GCM encrypted with `ROAM_TOKEN_SECRET` before insert.
+   - `scheduled_posts`: Roam's own scheduler for Studio creatives (`pending | running | published | failed`).
    - `signals` & `patterns`: Demand signals (`question | unmet_need | overlooked`) and decomposed trend patterns (`niche`, `emotion`, `mechanic`, `format`, `why_it_works`).
-   - `experiments` & `metrics`: Creative experiments (`exploit | explore_random | outside_category`), approval status lifecycle, UTM tracking, and `+24h / +72h / +7d` metrics (`upload_post | manual | mocked`).
+   - `experiments` & `metrics`: Creative experiments (`exploit | explore_random | outside_category`), approval status lifecycle, UTM tracking, and `+24h / +72h / +7d` metrics (`platform | manual | mocked`).
    - `lessons` & `angle_scores`: Reflector memory loop tracking wins/losses and promoted explore angles.
    - `messages`: Persistent chat thread including proactive cron messages, Approval Cards, Lesson Cards, and error notices.
 

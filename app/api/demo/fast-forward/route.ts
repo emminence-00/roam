@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { runReflectorJob, runStrategistJob } from "@/inngest/jobs";
 import {
   listExperiments,
+  listRecentPatterns,
   listRecentSignals,
   postChatMessage,
   saveExperiment,
@@ -11,8 +12,8 @@ import {
   saveToolResult,
   updateExperiment,
   updateSettings,
+  upsertAngleScore,
 } from "@/lib/db";
-import { getSupabase } from "@/lib/supabase";
 
 async function ensureDemoSeeded() {
   await updateSettings({
@@ -54,18 +55,14 @@ async function ensureDemoSeeded() {
     });
     signalId = s1.id;
 
-    const sbSeed = getSupabase();
-    await sbSeed.from("angle_scores").upsert([
-      { angle_key: "diagnose_hidden_culprit", wins: 3, losses: 1, promoted: true },
-      { angle_key: "aesthetic_cafe_broll", wins: 0, losses: 3, promoted: false },
-    ]);
+    await upsertAngleScore("diagnose_hidden_culprit", 3, 1);
+    await upsertAngleScore("aesthetic_cafe_broll", 0, 0);
   }
 
-  const sb = getSupabase();
-  const { data: existingPatterns } = await sb.from("patterns").select("*").limit(2);
-  let outsidePatternId = existingPatterns?.[0]?.id ?? null;
+  const existingPatterns = await listRecentPatterns(2);
+  let outsidePatternId = existingPatterns[0]?.id ?? null;
 
-  if (!existingPatterns || existingPatterns.length === 0) {
+  if (existingPatterns.length === 0) {
     const pOutside = await savePattern({
       niche: "skincare & minimalist routines",
       emotion: "curiosity + speed envy",

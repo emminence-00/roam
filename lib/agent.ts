@@ -47,14 +47,15 @@ async function assembleMemoryContext() {
 
 function buildSystemPrompt(settings: Settings, jobName: string): string {
   return [
-    "You are Roam, an autonomous AI growth agent for Instagram and TikTok.",
+    "You are Roam, an autonomous AI growth agent for Instagram, TikTok and YouTube.",
     "Voice: short, plain verbs, sentence case, honest about uncertainty. Never exaggerate or fabricate metrics.",
     `Current job: ${jobName}.`,
     `Active niche: ${settings.niche}.`,
     `Autonomy level: ${settings.autonomy_level} (1 = manual only, 2 = draft & request approval, 3 = autonomous within cap).`,
     `Daily post cap: ${settings.daily_post_cap}.`,
     "Evidence rules: Never mark an insight or lesson as 'measured' unless you pass real UUIDs from tool_results or metrics in source_ids. Never show mocked metrics without stating they are mocked.",
-    "Platform rules: Only Instagram and TikTok are supported. Reject any other platform.",
+    "Platform rules: Instagram, TikTok and YouTube are supported. Reject any other platform. YouTube needs a video, so only publish YouTube creatives that have one.",
+    "Product ads: use create_ad_creative (campaign_id + asset_id) to write organic ads for a user's product from their uploaded media, and publish_creative to publish them.",
     "Publish safety: Never call schedule_post on an experiment that is not status 'approved'.",
     "When your goal is complete, always call finish(summary) with a concise summary including evidence labels.",
   ].join("\n");
@@ -71,7 +72,7 @@ function checkAutonomyRule(
   if (
     settings.autonomy_level === 1 &&
     jobName !== "chat" &&
-    ["schedule_post", "request_approval"].includes(toolName)
+    ["schedule_post", "publish_creative", "request_approval"].includes(toolName)
   ) {
     return `Autonomy level 1 blocks background tool "${toolName}".`;
   }

@@ -13,24 +13,30 @@ import {
   Square,
 } from "lucide-react";
 import { ApprovalCard } from "@/components/roam/approval-card";
+import { DashboardPanel } from "@/components/roam/dashboard";
 import { EvidenceBadge } from "@/components/roam/evidence-badge";
 import { LessonCard } from "@/components/roam/lesson-card";
 import {
   ModelSettingsPanel,
   type ProviderStatusInfo,
 } from "@/components/roam/model-settings";
+import { PlatformSettingsPanel } from "@/components/roam/platform-settings";
 import { RunLogPanel } from "@/components/roam/run-log-panel";
 import { Sidebar } from "@/components/roam/sidebar";
+import { StudioPanel } from "@/components/roam/studio";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useMediaQuery } from "@/lib/use-media-query";
 import type {
   AngleScore,
   ChatMessage,
@@ -40,15 +46,25 @@ import type {
   Metric,
   ModelConfig,
   Pattern,
+  PublishingConfig,
   Run,
   Settings,
   Signal,
 } from "@/lib/types";
 import type { ModelDescriptor } from "@/lib/llm/catalog";
 
+type MainView = "chat" | "studio" | "dashboard";
+
+interface StoreInfoPayload {
+  kind: "supabase" | "local";
+  location: string;
+  warning: string | null;
+}
+
 interface RoamStatePayload {
   configured: boolean;
   error?: string;
+  store?: StoreInfoPayload;
   settings?: Settings;
   runs?: Run[];
   experiments?: Experiment[];
@@ -83,6 +99,7 @@ export function RoamApp() {
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [view, setView] = useState<MainView>("chat");
 
   // Settings form state
   const [nicheDraft, setNicheDraft] = useState("");
@@ -97,9 +114,14 @@ export function RoamApp() {
   const [modelConfigDraft, setModelConfigDraft] = useState<ModelConfig | null>(
     null
   );
+  const [publishingConfigDraft, setPublishingConfigDraft] =
+    useState<PublishingConfig | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Compact layouts get a shorter composer placeholder so it never gets clipped.
+  const isCompact = useMediaQuery("(max-width: 640px)");
 
   const fetchState = useCallback(async () => {
     try {
@@ -152,6 +174,7 @@ export function RoamApp() {
       setCapDraft(state.settings.daily_post_cap);
       setBudgetDraft(state.settings.daily_token_budget);
       setAutonomyDraft(state.settings.autonomy_level);
+      setPublishingConfigDraft(state.settings.publishing_config ?? null);
     }
   }, [state?.settings]);
 
@@ -313,6 +336,9 @@ export function RoamApp() {
             offer_url: offerDraft,
           },
           ...(modelConfigDraft ? { model_config: modelConfigDraft } : {}),
+          ...(publishingConfigDraft
+            ? { publishing_config: publishingConfigDraft }
+            : {}),
         }),
       });
       if (!res.ok) throw new Error("Failed to save settings");
@@ -379,19 +405,21 @@ export function RoamApp() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {/* Pause / Resume / Stop always visible when run is active */}
             {activeRun && (
               <div className="flex items-center gap-1.5">
                 {activeRun.status === "paused" ? (
                   <Button size="sm" variant="outline" onClick={() => controlRun("resume")}>
                     <Play className="size-3.5" />
-                    Resume
+                    <span className="hidden sm:inline">Resume</span>
+                    <span className="sr-only sm:hidden">Resume run</span>
                   </Button>
                 ) : (
                   <Button size="sm" variant="outline" onClick={() => controlRun("pause")}>
                     <Pause className="size-3.5" />
-                    Pause run
+                    <span className="hidden sm:inline">Pause run</span>
+                    <span className="sr-only sm:hidden">Pause run</span>
                   </Button>
                 )}
                 <Button
@@ -400,7 +428,8 @@ export function RoamApp() {
                   onClick={() => setStopConfirmOpen(true)}
                 >
                   <Square className="size-3.5" />
-                  Stop run
+                  <span className="hidden sm:inline">Stop run</span>
+                  <span className="sr-only sm:hidden">Stop run</span>
                 </Button>
               </div>
             )}
@@ -415,6 +444,7 @@ export function RoamApp() {
             >
               <FastForward className="size-3.5 text-primary" />
               <span className="hidden sm:inline">Fast-forward demo</span>
+              <span className="sr-only sm:hidden">Fast-forward demo</span>
             </Button>
 
             {/* Global Kill Switch */}
@@ -432,9 +462,11 @@ export function RoamApp() {
               />
             </div>
 
+            {/* The activity panel only exists at lg+, so hide the toggle below that */}
             <Button
               variant="ghost"
               size="icon"
+              className="hidden lg:inline-flex"
               aria-label="Toggle activity panel"
               onClick={() => setShowActivity((v) => !v)}
             >
@@ -443,10 +475,34 @@ export function RoamApp() {
           </div>
         </header>
 
+        {/* View switcher */}
+        <nav className="flex shrink-0 items-center gap-1 border-b border-border bg-card/60 px-3 py-1.5 md:px-5">
+          {(
+            [
+              ["chat", "Chat"],
+              ["studio", "Studio"],
+              ["dashboard", "Dashboard"],
+            ] as Array<[MainView, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setView(id)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                view === id
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-muted"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
         {/* Paused or Kill Switch Banner */}
         {settings?.kill_switch && (
-          <div className="flex items-center justify-between border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive">
-            <span>Global kill switch is active. All autonomous runs are blocked.</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive">
+            <span className="min-w-0">Global kill switch is active. All autonomous runs are blocked.</span>
             <Button size="sm" variant="outline" onClick={() => toggleKillSwitch(false)}>
               Clear kill switch
             </Button>
@@ -454,8 +510,8 @@ export function RoamApp() {
         )}
 
         {activeRun?.status === "paused" && !settings?.kill_switch && (
-          <div className="flex items-center justify-between border-b border-border bg-muted px-4 py-2 text-xs">
-            <span>Paused. Roam won&apos;t act until you resume.</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-4 py-2 text-xs">
+            <span className="min-w-0">Paused. Roam won&apos;t act until you resume.</span>
             <Button size="sm" variant="outline" onClick={() => controlRun("resume")}>
               Resume
             </Button>
@@ -463,6 +519,7 @@ export function RoamApp() {
         )}
 
         {/* Chat Thread */}
+        {view === "chat" && (
         <main
           ref={scrollRef}
           aria-live="polite"
@@ -471,11 +528,20 @@ export function RoamApp() {
           <div className="mx-auto flex w-full max-w-[720px] flex-col gap-5">
             {state && !state.configured ? (
               <div className="rounded-lg border border-border bg-card p-6 shadow-pixel">
-                <h1 className="font-display text-3xl font-bold">Connect Supabase to start</h1>
+                <h1 className="font-display text-3xl font-bold">Roam cannot reach its database</h1>
                 <p className="mt-2 text-sm text-muted-foreground">
                   {state.error ??
-                    "Set SUPABASE_URL, SUPABASE_ANON_KEY, ANTHROPIC_API_KEY, and UPLOAD_POST_API_KEY in .env.local, then run supabase/schema.sql and supabase/seed.sql."}
+                    "Set SUPABASE_URL and SUPABASE_ANON_KEY in .env.local, then run supabase/schema.sql."}
                 </p>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  While Supabase is down Roam keeps working on the local store
+                  (data/roam-db.json). Campaigns, creatives and uploads stay
+                  usable.
+                </p>
+              </div>
+            ) : state?.store?.warning ? (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                {state.store.warning}
               </div>
             ) : messages.length === 0 ? (
               <div className="py-14 text-center">
@@ -593,12 +659,28 @@ export function RoamApp() {
             )}
           </div>
         </main>
+        )}
+
+        {/* Studio */}
+        {view === "studio" && (
+          <main className="flex-1 overflow-y-auto px-4 py-5">
+            <StudioPanel />
+          </main>
+        )}
+
+        {/* Dashboard */}
+        {view === "dashboard" && (
+          <main className="flex-1 overflow-y-auto px-4 py-5">
+            <DashboardPanel />
+          </main>
+        )}
 
         {/* Composer */}
+        {view === "chat" && (
         <footer className="shrink-0 border-t border-border bg-card px-4 py-3">
           <div className="relative mx-auto w-full max-w-[720px]">
             {showSlashHints && (
-              <div className="absolute bottom-full left-0 mb-2 w-full rounded-md border border-border bg-popover p-1.5">
+              <div className="absolute bottom-full left-0 mb-2 max-h-[min(60vh,22rem)] w-full overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1.5">
                 {SLASH_COMMANDS.filter((c) =>
                   c.cmd.includes(input.slice(1).toLowerCase())
                 ).map((item) => (
@@ -609,10 +691,12 @@ export function RoamApp() {
                       setInput("");
                       sendMessage(item.cmd);
                     }}
-                    className="flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-accent cursor-pointer"
+                    className="flex w-full items-center justify-between gap-3 rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-accent cursor-pointer"
                   >
-                    <span className="font-mono font-medium text-primary">{item.cmd}</span>
-                    <span className="text-muted-foreground">{item.desc}</span>
+                    <span className="shrink-0 font-mono font-medium text-primary">{item.cmd}</span>
+                    <span className="min-w-0 truncate text-muted-foreground" title={item.desc}>
+                      {item.desc}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -636,20 +720,25 @@ export function RoamApp() {
                     sendMessage(input);
                   }
                 }}
-                placeholder='Ask Roam anything, or type "run scout now", "focus on ...", or /'
-                className="min-h-10 max-h-32"
+                placeholder={
+                  isCompact
+                    ? "Ask Roam anything…"
+                    : 'Ask Roam anything, or type "run scout now", "focus on ...", or /'
+                }
+                className="min-h-10 max-h-32 [field-sizing:content]"
               />
               <Button type="submit" disabled={sending || !input.trim()}>
                 <Send className="size-4" />
                 <span className="hidden sm:inline">Send</span>
               </Button>
             </form>
-            <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
               <span>⌘K commands · / focus · ⌘. logs</span>
-              <span>Instagram & TikTok only</span>
+              <span className="hidden sm:inline">Instagram, TikTok & YouTube</span>
             </div>
           </div>
         </footer>
+        )}
       </div>
 
       {/* Right Activity & Run Log Panel */}
@@ -669,7 +758,7 @@ export function RoamApp() {
 
       {/* Mobile Sidebar Dialog */}
       <Dialog open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-        <DialogContent className="h-[85vh] max-w-sm p-0 overflow-hidden">
+        <DialogContent className="h-[85dvh] max-w-sm p-0">
           <DialogHeader className="sr-only">
             <DialogTitle>Navigation</DialogTitle>
           </DialogHeader>
@@ -704,7 +793,7 @@ export function RoamApp() {
               Roam will stop the current run before its next tool call. Completed steps stay in the log.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex justify-end gap-2 pt-2">
+          <DialogFooter>
             <Button variant="outline" onClick={() => setStopConfirmOpen(false)}>
               Cancel
             </Button>
@@ -717,74 +806,80 @@ export function RoamApp() {
             >
               Stop run
             </Button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Settings Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Roam settings</DialogTitle>
             <DialogDescription>
               Configure your niche, autonomy level, daily post cap, and token budget.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={saveSettingsForm} className="space-y-3 text-sm">
-            <div>
-              <label className="text-xs font-medium text-muted-foreground">Niche</label>
-              <Input value={nicheDraft} onChange={(e) => setNicheDraft(e.target.value)} />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-muted-foreground">Offer / UTM base URL</label>
-              <Input value={offerDraft} onChange={(e) => setOfferDraft(e.target.value)} />
-            </div>
-            <div className="grid grid-cols-3 gap-2">
+          <form onSubmit={saveSettingsForm} className="flex min-h-0 flex-1 flex-col">
+            <DialogBody className="space-y-3 text-sm">
               <div>
-                <label className="text-xs font-medium text-muted-foreground">Autonomy (1-3)</label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={3}
-                  value={autonomyDraft}
-                  onChange={(e) =>
-                    setAutonomyDraft(Math.min(3, Math.max(1, Number(e.target.value))) as 1 | 2 | 3)
-                  }
-                />
+                <label className="text-xs font-medium text-muted-foreground">Niche</label>
+                <Input value={nicheDraft} onChange={(e) => setNicheDraft(e.target.value)} />
               </div>
               <div>
-                <label className="text-xs font-medium text-muted-foreground">Daily post cap</label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={capDraft}
-                  onChange={(e) => setCapDraft(Number(e.target.value))}
-                />
+                <label className="text-xs font-medium text-muted-foreground">Offer / UTM base URL</label>
+                <Input value={offerDraft} onChange={(e) => setOfferDraft(e.target.value)} />
               </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">Token budget</label>
-                <Input
-                  type="number"
-                  min={1000}
-                  step={5000}
-                  value={budgetDraft}
-                  onChange={(e) => setBudgetDraft(Number(e.target.value))}
-                />
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">Autonomy (1-3)</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={3}
+                    value={autonomyDraft}
+                    onChange={(e) =>
+                      setAutonomyDraft(Math.min(3, Math.max(1, Number(e.target.value))) as 1 | 2 | 3)
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">Daily post cap</label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={capDraft}
+                    onChange={(e) => setCapDraft(Number(e.target.value))}
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <label className="text-xs font-medium text-muted-foreground">Token budget</label>
+                  <Input
+                    type="number"
+                    min={1000}
+                    step={5000}
+                    value={budgetDraft}
+                    onChange={(e) => setBudgetDraft(Number(e.target.value))}
+                  />
+                </div>
               </div>
-            </div>
-            <ModelSettingsPanel
-              catalog={modelCatalog}
-              config={modelConfigDraft}
-              providers={modelProviders}
-              onChange={setModelConfigDraft}
-            />
-            <div className="flex justify-end gap-2 pt-2">
+              <ModelSettingsPanel
+                catalog={modelCatalog}
+                config={modelConfigDraft}
+                providers={modelProviders}
+                onChange={setModelConfigDraft}
+              />
+              <PlatformSettingsPanel
+                config={publishingConfigDraft}
+                onChange={setPublishingConfigDraft}
+              />
+            </DialogBody>
+            <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setSettingsOpen(false)}>
                 Cancel
               </Button>
               <Button type="submit">Save settings</Button>
-            </div>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
@@ -796,7 +891,7 @@ export function RoamApp() {
             <DialogTitle>Roam commands</DialogTitle>
             <DialogDescription>Trigger a job, control runs, or open settings.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-1.5">
+          <DialogBody className="space-y-1.5">
             {SLASH_COMMANDS.map((item) => (
               <button
                 key={item.cmd}
@@ -805,10 +900,12 @@ export function RoamApp() {
                   setCommandOpen(false);
                   sendMessage(item.cmd);
                 }}
-                className="flex w-full items-center justify-between rounded-md border border-border px-3 py-2 text-left text-xs hover:bg-accent cursor-pointer"
+                className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-xs hover:bg-accent cursor-pointer"
               >
-                <span className="font-mono font-medium text-primary">{item.cmd}</span>
-                <span className="text-muted-foreground">{item.desc}</span>
+                <span className="shrink-0 font-mono font-medium text-primary">{item.cmd}</span>
+                <span className="min-w-0 truncate text-muted-foreground" title={item.desc}>
+                  {item.desc}
+                </span>
               </button>
             ))}
             <button
@@ -817,12 +914,14 @@ export function RoamApp() {
                 setCommandOpen(false);
                 runFastForwardDemo();
               }}
-              className="flex w-full items-center justify-between rounded-md border border-border px-3 py-2 text-left text-xs hover:bg-accent cursor-pointer"
+              className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-xs hover:bg-accent cursor-pointer"
             >
-              <span className="font-mono font-medium text-primary">fast-forward demo</span>
-              <span className="text-muted-foreground">Mocked metrics → reflector → strategist</span>
+              <span className="shrink-0 font-mono font-medium text-primary">fast-forward demo</span>
+              <span className="min-w-0 truncate text-muted-foreground">
+                Mocked metrics → reflector → strategist
+              </span>
             </button>
-          </div>
+          </DialogBody>
         </DialogContent>
       </Dialog>
     </div>

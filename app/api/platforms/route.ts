@@ -1,0 +1,143 @@
+import { NextResponse } from "next/server";
+import {
+  ALLOWED_PLATFORMS,
+  PLATFORM_META,
+  disconnectPlatform,
+  getPlatformSetupStatus,
+  getProfileSnapshot,
+  getTikTokPublishingSettings,
+  isPublishingConfigured,
+  startPlatformConnection,
+  type AllowedPlatform,
+} from "@/lib/publishing";
+
+export const dynamic = "force-dynamic";
+
+function platformFrom(value: unknown): AllowedPlatform | null {
+  return (ALLOWED_PLATFORMS as readonly string[]).includes(String(value))
+    ? (value as AllowedPlatform)
+    : null;
+}
+
+/**
+ * Connection status for every publishing platform, the OAuth app setup state
+ * and the settings the user needs (TikTok privacy levels, YouTube visibility).
+ */
+export async function GET() {
+  const setup = getPlatformSetupStatus();
+
+  if (!isPublishingConfigured()) {
+    return NextResponse.json({
+      configured: false,
+      backend: "self-hosted",
+      error:
+        "No publishing OAuth app is configured yet. Add Instagram, TikTok or Google credentials to .env.local and restart the app.",
+      setup,
+      profile: null,
+      platforms: ALLOWED_PLATFORMS.map((id) => ({
+        ...PLATFORM_META[id],
+        connected: false,
+        account: null,
+        setup: setup.find((item) => item.platform === id) ?? null,
+      })),
+    });
+  }
+
+  try {
+    const snapshot = await getProfileSnapshot();
+
+    let tiktokSettings = null;
+    const tiktokAccount = snapshot.accounts.find((a) => a.platform === "tiktok");
+    if (tiktokAccount?.connected && !tiktokAccount.reauthRequired) {
+      try {
+        tiktokSettings = await getTikTokPublishingSettings();
+      } catch {
+        tiktokSettings = null;
+      }
+    }
+
+    return NextResponse.json({
+      configured: true,
+      backend: "self-hosted",
+      setup,
+      profile: {
+        username: snapshot.username,
+        display_name: snapshot.displayName,
+      },
+      platforms: ALLOWED_PLATFORMS.map((id) => {
+        const account = snapshot.accounts.find((a) => a.platform === id) ?? null;
+        return {
+          ...PLATFORM_META[id],
+          connected: account?.connected ?? false,
+          account,
+          setup: setup.find((item) => item.platform === id) ?? null,
+          ...(id === "tiktok" ? { tiktok_settings: tiktokSettings } : {}),
+        };
+      }),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        configured: true,
+        backend: "self-hosted",
+        setup,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not read the stored platform connections",
+        platforms: ALLOWED_PLATFORMS.map((id) => ({
+          ...PLATFORM_META[id],
+          connected: false,
+          account: null,
+          setup: setup.find((item) => item.platform === id) ?? null,
+        })),
+      },
+      { status: 502 }
+    );
+  }
+}
+
+/** Starts a self-hosted OAuth connection or disconnects a platform. */
+export async function POST(req: Request) {
+  try {
+    const body = (await req.json()) as Record<string, unknown>;
+    const action = String(body.action ?? "connect");
+    const platform = platformFrom(body.platform);
+
+    if (!platform) {
+      return NextResponse.json(
+        { error: `platform must be one of ${ALLOWED_PLATFORMS.join(", ")}` },
+        { status: 400 }
+      );
+    }
+
+    if (action === "connect") {
+      const baseUrl =
+        body.redirect_url && typeof body.redirect_url === "string"
+          ? body.redirect_url
+          : `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/?connected=${platform}`;
+      const link = await startPlatformConnection(platform, baseUrl || undefined);
+      return NextResponse.json({
+        platform,
+        url: link.url,
+        expires_in: link.expiresIn,
+        is_connect_page: link.isConnectPage,
+      });
+    }
+
+    if (action === "disconnect") {
+      await disconnectPlatform(platform);
+      return NextResponse.json({ platform, disconnected: true });
+    }
+
+    return NextResponse.json(
+      { error: "action must be 'connect' or 'disconnect'" },
+      { status: 400 }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Publishing request failed" },
+      { status: 500 }
+    );
+  }
+}

@@ -1,9 +1,65 @@
 import { NextResponse } from "next/server";
 import { getSettings, postChatMessage, setRunStatus, listRuns, updateSettings } from "@/lib/db";
 import { invalidateModelConfigCache } from "@/lib/llm";
-import type { LlmProviderId, ModelConfig } from "@/lib/types";
+import type {
+  LlmProviderId,
+  ModelConfig,
+  PublishingConfig,
+  SocialPlatform,
+  TikTokPrivacyLevel,
+  YouTubePrivacyStatus,
+} from "@/lib/types";
 
 const PROVIDERS: LlmProviderId[] = ["nvidia", "anthropic", "openai-compatible"];
+const PLATFORMS: SocialPlatform[] = ["instagram", "tiktok", "youtube"];
+const TIKTOK_PRIVACY: TikTokPrivacyLevel[] = [
+  "PUBLIC_TO_EVERYONE",
+  "MUTUAL_FOLLOW_FRIENDS",
+  "FOLLOWER_OF_CREATOR",
+  "SELF_ONLY",
+];
+const YOUTUBE_PRIVACY: YouTubePrivacyStatus[] = ["public", "unlisted", "private"];
+
+function sanitizePublishingConfig(input: unknown): PublishingConfig | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as Record<string, unknown>;
+
+  const platforms = Array.isArray(raw.default_platforms)
+    ? raw.default_platforms.filter((p): p is SocialPlatform =>
+        PLATFORMS.includes(p as SocialPlatform)
+      )
+    : [];
+
+  const str = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : null;
+
+  const tags = Array.isArray(raw.youtube_tags)
+    ? raw.youtube_tags.map((t) => str(t)).filter((t): t is string => Boolean(t)).slice(0, 20)
+    : [];
+
+  const privacy = raw.tiktok_privacy_level;
+
+  return {
+    default_platforms: platforms,
+    tiktok_privacy_level:
+      typeof privacy === "string" && TIKTOK_PRIVACY.includes(privacy as TikTokPrivacyLevel)
+        ? (privacy as TikTokPrivacyLevel)
+        : null,
+    tiktok_post_mode:
+      raw.tiktok_post_mode === "MEDIA_UPLOAD" ? "MEDIA_UPLOAD" : "DIRECT_POST",
+    youtube_privacy_status:
+      typeof raw.youtube_privacy_status === "string" &&
+      YOUTUBE_PRIVACY.includes(raw.youtube_privacy_status as YouTubePrivacyStatus)
+        ? (raw.youtube_privacy_status as YouTubePrivacyStatus)
+        : "public",
+    youtube_category_id: str(raw.youtube_category_id) ?? "22",
+    youtube_tags: tags,
+    youtube_notify_subscribers: raw.youtube_notify_subscribers !== false,
+    youtube_default_language: str(raw.youtube_default_language) ?? "en",
+    youtube_playlist_id: str(raw.youtube_playlist_id),
+    utm_base_url: str(raw.utm_base_url),
+  };
+}
 
 function sanitizeModelConfig(input: unknown): ModelConfig | null {
   if (!input || typeof input !== "object") return null;
@@ -70,6 +126,10 @@ export async function PATCH(req: Request) {
       const modelConfig = sanitizeModelConfig(body.model_config);
       if (modelConfig) patch.model_config = modelConfig;
     }
+    if ("publishing_config" in body) {
+      const publishingConfig = sanitizePublishingConfig(body.publishing_config);
+      if (publishingConfig) patch.publishing_config = publishingConfig;
+    }
 
     let updated;
     let warning: string | undefined;
@@ -80,10 +140,10 @@ export async function PATCH(req: Request) {
       // Older databases may not have settings.model_config yet — keep the rest
       // of the save working and tell the user which migration to run.
       const message = err instanceof Error ? err.message : "Failed to update settings";
-      if (!patch.model_config) throw err;
-      const { model_config: _ignored, ...rest } = patch;
+      if (!patch.model_config && !patch.publishing_config) throw err;
+      const { model_config: _ignoredModel, publishing_config: _ignoredPublishing, ...rest } = patch;
       updated = await updateSettings(rest);
-      warning = `Model settings were not saved: ${message}. Run supabase/migrations/20261208000100_add_model_config.sql.`;
+      warning = `Model/platform settings were not saved: ${message}. Run supabase/migrations/20261208000100_add_model_config.sql and supabase/migrations/20261208000200_add_campaigns.sql.`;
     }
 
     if (patch.model_config) invalidateModelConfigCache();

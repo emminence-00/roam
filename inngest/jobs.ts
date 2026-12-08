@@ -1,5 +1,6 @@
 import { inngest } from "@/inngest/client";
 import { runAgent } from "@/lib/agent";
+import { publishDueScheduledPosts } from "@/lib/creative/publisher";
 import { getSettings, listExperiments, listMetrics, postChatMessage } from "@/lib/db";
 import type { MetricWindow } from "@/lib/types";
 
@@ -31,6 +32,19 @@ export async function runStrategistJob(focusNote?: string) {
     .filter(Boolean)
     .join("\n");
   return runAgent(goal, "strategist");
+}
+
+/** Publishes Studio creatives whose scheduled time has arrived. */
+export async function runScheduledPublisherJob() {
+  const results = await publishDueScheduledPosts(5);
+  if (results.length === 0) {
+    return { skipped: true, reason: "No scheduled creatives are due." };
+  }
+  return {
+    processed: results.length,
+    published: results.filter((entry) => entry.status === "published").length,
+    results,
+  };
 }
 
 export async function runPublisherJob() {
@@ -132,7 +146,13 @@ export const publisherJob = inngest.createFunction(
   { id: "roam-publisher", name: "Roam Publisher (10m)" },
   [{ cron: "*/10 * * * *" }, { event: "roam/publisher.trigger" }],
   async ({ step }) => {
-    return step.run("run-publisher-agent", () => runPublisherJob());
+    const scheduled = await step.run("publish-due-scheduled-creatives", () =>
+      runScheduledPublisherJob()
+    );
+    const experiments = await step.run("run-publisher-agent", () =>
+      runPublisherJob()
+    );
+    return { scheduled, experiments };
   }
 );
 

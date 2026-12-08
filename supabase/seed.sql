@@ -44,7 +44,7 @@ tr3 as (
   insert into tool_results (id, source, payload)
   values (
     '11111111-1111-4111-8111-111111111103',
-    'upload_post_hashtags',
+    'hashtag_suggestions',
     '{"niche":"home espresso","hashtags":["#espresso","#homebarista","#coffeetok","#dialedin"]}'::jsonb
   )
   on conflict (id) do nothing

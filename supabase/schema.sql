@@ -25,6 +25,9 @@ create table if not exists settings (
 -- Model routing config (provider + per-role model ids). Added after v1.
 alter table settings add column if not exists model_config jsonb;
 
+-- Publishing config (platform defaults, TikTok privacy, YouTube privacy...).
+alter table settings add column if not exists publishing_config jsonb;
+
 -- 2. Agent runs
 create table if not exists runs (
   id uuid primary key default gen_random_uuid(),
@@ -34,7 +37,9 @@ create table if not exists runs (
   tokens_used integer not null default 0,
   summary text,
   started_at timestamptz not null default now(),
-  finished_at timestamptz
+  finished_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 create index if not exists idx_runs_started_at on runs (started_at desc);
@@ -116,7 +121,7 @@ create table if not exists metrics (
   experiment_id uuid not null references experiments(id) on delete cascade,
   "window" text not null check ("window" in ('24h', '72h', '7d')),
   data_json jsonb not null default '{}'::jsonb,
-  source text not null check (source in ('upload_post', 'manual', 'mocked')),
+  source text not null check (source in ('platform', 'upload_post', 'manual', 'mocked')),
   created_at timestamptz not null default now()
 );
 
@@ -162,3 +167,120 @@ create index if not exists idx_messages_created_at on messages (created_at asc);
 insert into settings (niche)
 select 'indie coffee gear & home espresso rituals'
 where not exists (select 1 from settings);
+
+-- 12. Campaigns, assets, creatives and their metrics
+create table if not exists campaigns (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  product_name text not null,
+  product_url text,
+  offer text,
+  price text,
+  audience text,
+  brand_voice text,
+  goal text,
+  notes text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists assets (
+  id uuid primary key default gen_random_uuid(),
+  campaign_id uuid references campaigns(id) on delete cascade,
+  kind text not null check (kind in ('image', 'video')),
+  filename text not null,
+  mime_type text not null,
+  bytes bigint not null default 0,
+  width integer,
+  height integer,
+  storage_path text not null,
+  public_url text not null,
+  provider text not null default 'local' check (provider in ('local', 'supabase', 'r2')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_assets_campaign_id on assets (campaign_id);
+
+create table if not exists creatives (
+  id uuid primary key default gen_random_uuid(),
+  campaign_id uuid not null references campaigns(id) on delete cascade,
+  asset_id uuid references assets(id) on delete set null,
+  platform text not null check (platform in ('instagram', 'tiktok', 'youtube')),
+  variant integer not null default 1,
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'draft' check (status in ('draft', 'approved', 'published', 'failed')),
+  upload_job_id text,
+  post_url text,
+  published_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_creatives_campaign_id on creatives (campaign_id);
+create index if not exists idx_creatives_status on creatives (status);
+
+create table if not exists creative_metrics (
+  id uuid primary key default gen_random_uuid(),
+  creative_id uuid not null references creatives(id) on delete cascade,
+  platform text not null,
+  "window" text not null,
+  data_json jsonb not null default '{}'::jsonb,
+  source text not null default 'platform',
+  post_id text,
+  post_url text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_creative_metrics_creative_id on creative_metrics (creative_id);
+
+create table if not exists account_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  platform text not null,
+  followers integer,
+  impressions integer,
+  reach integer,
+  profile_views integer,
+  captured_at timestamptz not null default now(),
+  raw jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_account_snapshots_platform on account_snapshots (platform, created_at desc);
+
+-- 13. Self-hosted publishing: OAuth connections owned by Roam.
+-- Tokens are encrypted with AES-256-GCM by the app before they reach this table.
+create table if not exists platform_connections (
+  id uuid primary key default gen_random_uuid(),
+  platform text not null unique check (platform in ('instagram', 'tiktok', 'youtube')),
+  account_id text not null,
+  handle text,
+  display_name text,
+  avatar_url text,
+  access_token text not null,
+  refresh_token text,
+  token_expires_at timestamptz,
+  refresh_expires_at timestamptz,
+  scopes text[] not null default '{}',
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_platform_connections_platform on platform_connections (platform);
+
+-- 14. Roam's own scheduler. A row is a future publish the app owns.
+create table if not exists scheduled_posts (
+  id uuid primary key default gen_random_uuid(),
+  creative_id uuid not null references creatives(id) on delete cascade,
+  platforms text[] not null default '{}',
+  asset_id uuid references assets(id) on delete set null,
+  scheduled_for timestamptz not null,
+  status text not null default 'pending' check (status in ('pending', 'running', 'published', 'failed')),
+  attempts integer not null default 0,
+  last_error text,
+  result jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_scheduled_posts_due on scheduled_posts (status, scheduled_for asc);

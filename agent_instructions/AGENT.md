@@ -22,11 +22,11 @@ Read this file alongside [`agent_instructions/design.md`](./design.md) before mo
    - `"measured"` is only allowed if at least one UUID in `source_ids` exists in `tool_results` or `metrics`; otherwise it MUST downgrade to `"inferred"`.
    - Never surface `source === "mocked"` metrics without a visible `"mocked"` badge (`EvidenceBadge kind="mocked"`).
 
-4. **Publishing safety & platform lock (`lib/tools/schedule-post.ts`, `lib/upload-post.ts`)**
-   - Platforms are strictly restricted to `["instagram", "tiktok"]`. Reject anything else via `validateAllowedPlatforms()`.
+4. **Publishing safety & platform lock (`lib/tools/schedule-post.ts`, `lib/publishing/`)**
+   - Platforms are strictly restricted to `["instagram", "tiktok"]` for experiments. Reject anything else via `validateAllowedPlatforms()`.
    - `schedule_post` MUST refuse any experiment whose `status` is not `"approved"` (or `"scheduled"`).
-   - Every Upload-Post upload MUST include an `idempotencyKey` (`roam-exp-${experiment.id}`) and check `exp.upload_job_id` before uploading.
-   - `UPLOAD_POST_API_KEY` is server-side only; never expose it in client bundles.
+   - Every publish MUST include an idempotency key (`roam-exp-${experiment.id}`) and check `exp.upload_job_id` before uploading.
+   - OAuth tokens live in `platform_connections`, encrypted with `ROAM_TOKEN_SECRET`. They are server-only; never expose them (or the OAuth client secrets) in client bundles.
 
 5. **Strict JSON LLM outputs (`lib/llm/`)**
    - Any structured LLM call outside tool-calling uses `generateStrictJson<T>()`, which parses JSON and retries once on parse failure.
@@ -51,7 +51,7 @@ Read this file alongside [`agent_instructions/design.md`](./design.md) before mo
 - `lib/validator.ts` — `validateEvidence()` and mocked tag helper
 - `lib/llm/` — Provider-neutral LLM layer: `types.ts` (messages/tools), `catalog.ts` (model registry), `config.ts` (provider + model resolution), `providers/` (`anthropic.ts`, `nvidia.ts`, `openai-compatible.ts`), `index.ts` (`generateStrictJson()`, `callAgentModel()`, `analyzeImage()`)
 - `lib/assets/preview.ts` — Draft preview card builder (SVG) + PNG rasterizer used by the vision reviewer
-- `lib/upload-post.ts` — Upload-Post client + `["instagram", "tiktok"]` validator
+- `lib/publishing/` — self-hosted OAuth + publishing backend (Instagram Graph, TikTok Content Posting, YouTube Data API) + platform validator
 - `lib/tools/*` — Modular `Tool` implementations + `registry.ts`
 - `lib/agent.ts` — `runAgent(goal, jobName)` 12-step loop + memory context assembly
 - `inngest/client.ts`, `inngest/jobs.ts` — 5 scheduled/event-driven jobs (`scout`, `strategist`, `publisher`, `analyst`, `reflector`)

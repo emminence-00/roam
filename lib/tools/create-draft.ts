@@ -1,7 +1,7 @@
 import { getSettings, saveExperiment } from "@/lib/db";
 import type { Tool } from "@/lib/tools/types";
 import type { ExperimentVariant } from "@/lib/types";
-import { validateAllowedPlatforms } from "@/lib/upload-post";
+import { validateAllowedPlatforms } from "@/lib/publishing";
 
 const VALID_VARIANTS: ExperimentVariant[] = [
   "exploit",

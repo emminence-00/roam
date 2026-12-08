@@ -11,17 +11,12 @@ import {
   listRecentSignals,
   listRuns,
 } from "@/lib/db";
-import { isSupabaseConfigured } from "@/lib/supabase";
+import { getStoreInfo } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  if (!isSupabaseConfigured()) {
-    return NextResponse.json({
-      configured: false,
-      error: "Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env.local.",
-    });
-  }
+  const store = await getStoreInfo();
 
   try {
     const [
@@ -50,6 +45,7 @@ export async function GET() {
 
     return NextResponse.json({
       configured: true,
+      store,
       settings,
       runs,
       experiments,
@@ -65,6 +61,7 @@ export async function GET() {
     return NextResponse.json(
       {
         configured: false,
+        store,
         error: err instanceof Error ? err.message : "Failed to load Roam state",
       },
       { status: 500 }

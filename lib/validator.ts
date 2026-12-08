@@ -1,4 +1,4 @@
-import { getSupabase } from "@/lib/supabase";
+import { getStore } from "@/lib/store";
 import type { EvidenceLabel, MetricSource } from "@/lib/types";
 
 export interface EvidenceClaim {
@@ -42,15 +42,15 @@ export async function validateEvidence(input: EvidenceClaim): Promise<{
     };
   }
 
-  const sb = getSupabase();
-  const [{ data: trRows }, { data: metricRows }] = await Promise.all([
-    sb.from("tool_results").select("id").in("id", cleanIds),
-    sb.from("metrics").select("id").in("id", cleanIds),
+  const store = await getStore();
+  const [trRows, metricRows] = await Promise.all([
+    store.list<{ id: string }>("tool_results", { in: { id: cleanIds } }),
+    store.list<{ id: string }>("metrics", { in: { id: cleanIds } }),
   ]);
 
   const validIds = new Set<string>([
-    ...(trRows ?? []).map((r) => r.id as string),
-    ...(metricRows ?? []).map((r) => r.id as string),
+    ...trRows.map((r) => r.id),
+    ...metricRows.map((r) => r.id),
   ]);
 
   if (validIds.size === 0) {

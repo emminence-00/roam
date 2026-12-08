@@ -92,6 +92,16 @@
   --inferred: oklch(0.490 0.094 245);
   --unknown: oklch(0.558 0.135 34);
   --pixel-shadow: oklch(0.833 0.092 294);
+
+  /* Viewport height used to bound overlays (dialogs, sheets). */
+  --roam-vh: 100vh;
+}
+
+/* Dynamic viewport height tracks mobile browser chrome as it collapses/expands. */
+@supports (height: 100dvh) {
+  :root {
+    --roam-vh: 100dvh;
+  }
 }
 
 .dark {

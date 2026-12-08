@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { postChatMessage, updateExperiment } from "@/lib/db";
 import type { DraftJson } from "@/lib/types";
-import { validateAllowedPlatforms } from "@/lib/upload-post";
+import { validateAllowedPlatforms } from "@/lib/publishing";
 
 export async function PATCH(
   req: Request,
