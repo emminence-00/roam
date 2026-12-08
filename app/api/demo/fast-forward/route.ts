@@ -55,8 +55,8 @@ async function ensureDemoSeeded() {
     });
     signalId = s1.id;
 
-    await upsertAngleScore("diagnose_hidden_culprit", 3, 1);
-    await upsertAngleScore("aesthetic_cafe_broll", 0, 0);
+    await upsertAngleScore("diagnose_hidden_culprit", 3, true);
+    await upsertAngleScore("aesthetic_cafe_broll", 0, false);
   }
 
   const existingPatterns = await listRecentPatterns(2);

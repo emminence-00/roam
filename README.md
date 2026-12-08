@@ -1,50 +1,44 @@
-# Roam
+# Roam: Your Autonomous AI Growth Agent
 
-An autonomous AI growth agent for **Instagram** and **TikTok** with a chat-first UI.
+Roam is designed to handle your Instagram and TikTok growth loop autonomously. It’s not just a script; it’s a proactive growth partner that scouts audience demand, breaks down viral mechanics, drafts experiments, waits for your final approval before publishing, measures outcomes (+24h, +72h, +7d), and then rewrites its strategy based on real-world results.
 
-Roam runs its own growth loop on a schedule—scouting audience demand, decomposing viral mechanics, drafting experiments, waiting for your approval before publishing, measuring outcomes at `+24h / +72h / +7d`, and rewriting its strategy based on what actually happened.
+***
 
----
+## How Roam Works
 
-## How Roam works
+1. **Scout** (Runs every 6 hours): Searches demand signals (Reddit, hashtag suggestions), validates evidence, and decomposes 3 core viral creative patterns (emotion, mechanic, format, why it works).
+2. **Strategist** (Runs daily at 9 AM): Reads your memory (last 10 lessons, top/bottom angle scores, recent signals) and drafts experiments (80% exploitation, 20% exploration). It posts interactive Approval Cards for your sign-off.
+3. **Publisher** (Runs every 10 hours): Publishes **only approved** experiments for Instagram and TikTok, plus any Studio creatives ready for scheduling.
+4. **Analyst** (Runs every 3 hours): Pulls analytics straight from Instagram, TikTok, and YouTube (including UTM clicks and manual sales), and records structured metrics.
+5. **Reflector** (After Analyst): Compares results to the baseline, writes a structured lesson (what happened, why, change next), updates angle scores, and promotes successful exploration angles.
 
-1. **Scout (`0 */6 * * *`)** — Searches demand signals using 2+ tools (`reddit_search`, `hashtag_suggestions`), validates evidence, and decomposes 3 viral creative patterns (`{emotion, mechanic, format, why_it_works}`).
-2. **Strategist (`0 9 * * *`)** — Reads memory (last 10 lessons, top 5 & bottom 3 `angle_scores`, recent signals & patterns) and drafts up to `daily_post_cap` experiments: ~80% **exploit** (best angles) and ~20% **explore** (`explore_random` + `outside_category`). Posts interactive Approval Cards in chat.
-3. **Publisher (`*/10 * * * *`)** — Publishes **only approved** experiments that are due (`instagram` and `tiktok` only, with idempotency keys), plus any Studio creatives whose scheduled time has arrived. Roam talks to the platform APIs directly.
-4. **Analyst (`0 */3 * * *`)** — Pulls `+24h / +72h / +7d` post analytics straight from Instagram, TikTok and YouTube, combines UTM clicks and manual sales, and saves `metrics` with `source: "platform"`.
-5. **Reflector (after Analyst)** — Compares each measured result to baseline, writes a structured lesson (`what_happened`, `why`, `change_next`), updates `angle_scores`, and promotes explore angles that beat baseline.
+***
 
----
+## Tech Stack
 
-## Stack
+*   **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS v4
+*   **Database:** Supabase (Postgres)
+*   **Storage:** Cloudflare R2 (S3 compatible) for uploaded photos and footage
+*   **LLM & Tooling:** Multi-provider layer (NVIDIA NIM default, Anthropic, or OpenAI-compatible) with strict JSON mode and single parse-failure retry.
+*   **Vision:** NVIDIA NIM vision-language models score draft creatives.
+*   **Jobs & Scheduling:** Inngest (for durable, crash-safe workflows and cron)
+*   **Social/Analytics:** Self-hosted backend (via `lib/publishing/`) handling direct Instagram Graph / TikTok Content Posting / YouTube Data API calls, using encrypted tokens.
 
-- **Framework:** Next.js (App Router) + TypeScript + Tailwind CSS v4
-- **Database:** Supabase (Postgres)
-- **Storage:** Cloudflare R2 (S3-compatible) for uploaded product photos & footage
-- **LLM & Tool Use:** Multi-provider layer — NVIDIA NIM (default), Anthropic, or any OpenAI-compatible endpoint — with strict JSON + single parse-failure retry
-- **Vision:** NVIDIA NIM vision-language models score draft creatives (`review_creative`)
-- **Scheduling & Durable Jobs:** Inngest
-- **Social Publishing & Analytics:** Self-hosted backend (`lib/publishing/`) — OAuth connections Roam owns, direct Instagram Graph / TikTok Content Posting / YouTube Data API calls, encrypted tokens, and an in-database scheduler
+***
 
----
+## Models & Providers
 
-## Models & providers
-
-Roam talks to three providers through one provider-neutral layer (`lib/llm/`):
+Roam uses a single, provider-neutral layer (`lib/llm/`) to talk to three types of models:
 
 | Provider | Endpoint | Key | Notes |
-|----------|----------|-----|-------|
-| **NVIDIA NIM** (default) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | OpenAI-compatible chat completions, tool calling, JSON mode, vision |
-| **Anthropic** | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | Messages API with tool use |
-| **OpenAI-compatible** | `OPENAI_COMPATIBLE_BASE_URL` | `OPENAI_COMPATIBLE_API_KEY` | vLLM, Ollama, LM Studio, … |
+| :--- | :--- | :--- | :--- |
+| **NVIDIA NIM** (Default) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | OpenAI-compatible for chat completions, tool calling, JSON mode, and vision. |
+| **Anthropic** | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | Messages API with tool use. |
+| **OpenAI-compatible** | `OPENAI_COMPATIBLE_BASE_URL` | `OPENAI_COMPATIBLE_API_KEY` | For vLLM, Ollama, LM Studio, etc. |
 
-Three roles can point at different models:
+Roam uses three roles: **Agent** (drives the tool-use loop), **JSON** (strict JSON calls like `decompose_trend`), and **Vision** (reviews visuals).
 
-- **Agent model** — drives the 12-step tool-use loop (needs tool calling).
-- **JSON model** — strict-JSON calls such as `decompose_trend` (retry once on parse failure).
-- **Vision model** — reviews draft visuals in `review_creative`.
-
-Resolution order: `settings.model_config` (what you pick in **Settings → Models**) → environment variables → auto-detected defaults for whichever provider has a key.
+*Resolution Order:* `settings.model_config` (from Settings) &rarr; environment variables &rarr; auto-detected defaults.
 
 ```env
 # NVIDIA NIM (default)
@@ -55,22 +49,21 @@ NVIDIA_VISION_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 # Anthropic (alternative)
 ANTHROPIC_API_KEY=sk-ant-...
 
-# Force a provider (nvidia | anthropic | openai-compatible)
+# Provider selection (nvidia | anthropic | openai-compatible)
 LLM_PROVIDER=nvidia
 ```
 
-`GET /api/models` returns the full catalog, the effective configuration, and which providers have credentials — never key material. Custom model ids can be typed straight into the Settings dialog, so a new NIM model works without a code change.
+`GET /api/models` shows the full catalog, effective configuration, and which providers have keys. New NIM models can be added via the Settings UI without code changes.
 
----
+***
 
-## Environment variables
+## Environment Variables
 
 Create `.env.local` in the project root (see `.env.example`):
 
 ```env
-# LLM provider (NVIDIA NIM by default, Anthropic or OpenAI-compatible also work)
+# LLM provider (NVIDIA NIM by default)
 NVIDIA_API_KEY=nvapi-...
-# ANTHROPIC_API_KEY=sk-ant-...
 
 # Self-hosted publishing (OAuth apps you own)
 ROAM_TOKEN_SECRET=long-random-string
@@ -99,55 +92,38 @@ INNGEST_SIGNING_KEY=signkey-prod-...
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 ```
 
----
+***
 
-## Quick start
+## Quick Start
 
-1. **Install dependencies**
-
-   ```bash
-   npm install
-   ```
-
-2. **Initialize Supabase database**
-
-   Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor.  
-   Already have a database? Run the files in [`supabase/migrations/`](./supabase/migrations) in order. The latest, `20261208000300_add_platform_connections.sql`, adds the self-hosted publishing tables and the `platform` metric source.  
-   Optionally run [`supabase/seed.sql`](./supabase/seed.sql) to seed the demo niche (`indie coffee gear & home espresso rituals`), sample signals, patterns, and a ready-to-measure experiment.
-
-3. **Start the app**
-
-   ```bash
-   npm run dev
-   ```
-
-4. **Start Inngest Dev Server (for local cron & event testing)**
-
-   ```bash
-   npx inngest-cli@latest dev -u http://localhost:3000/api/inngest
-   ```
+1. **Install dependencies**: `npm install`
+2. **Initialize Supabase**: Run `supabase/schema.sql` in the Supabase SQL Editor. Migrations (`supabase/migrations/`) must be run in order, starting with `20261208000100_add_model_config.sql`. Seed the demo niche (`indie coffee gear & home espresso rituals`) using `supabase/seed.sql`.
+3. **Start the app**: `npm run dev`
+4. **Start Inngest Dev Server**: `npx inngest-cli@latest dev -u http://localhost:3000/api/inngest`
 
 Open [http://localhost:3000](http://localhost:3000).
 
----
+***
 
 ## Using Roam
 
-### Chat commands
+### Chat Commands
 Type naturally or use `/` in the composer:
-- `"run scout now"` — Run demand discovery & trend decomposition immediately
-- `"run strategist now"` — Draft experiments citing recent lessons
-- `"run publisher now"` — Publish approved due experiments
-- `"run analyst now"` / `"run reflector now"` — Pull analytics and write lessons
-- `"focus on <niche>"` — Switch Roam's active niche
-- `"why did you pick this"` — Ask Roam to explain its signal, pattern, and lesson evidence
-- `"pause"` / `"resume"` / `"stop"` — Control active runs
+* `"run scout now"` — Run demand discovery & trend decomposition immediately.
+* `"run strategist now"` — Draft experiments citing recent lessons.
+* `"run publisher now"` — Publish approved due experiments.
+* `"run analyst now"` / `"run reflector now"` — Pull analytics and write lessons.
+* `"focus on <niche>"` — Switch Roam's active niche.
+* `"why did you pick this"` — Ask Roam to explain its signal, pattern, and lesson evidence.
+* `"pause"` / `"resume"` / `"stop"` — Control active runs.
 
-### Human-in-the-loop safety
-- **Approval Cards:** Every proposed post appears in chat with **Approve and schedule**, **Edit**, and **Reject** (`A` / `E` / `R` shortcuts). Nothing publishes without approval.
-- **Run controls:** **Pause run** and **Stop run** stay visible in the top bar while a run is active.
-- **Global kill switch:** Immediately stops active runs and blocks all scheduled background jobs.
-- **Evidence badges:** Insights and lessons are labeled `measured`, `inferred`, `unknown`, or `mocked`. `measured` claims without valid `tool_results` or `metrics` UUIDs are automatically downgraded to `inferred`.
+### Safety and Control
+*   **Approval Cards:** Every proposed post requires explicit **Approve and schedule**, **Edit**, or **Reject** via the chat interface. Nothing publishes without approval.
+*   **Run Controls:** **Pause run** and **Stop run** are always visible in the top bar during active runs.
+*   **Global Kill Switch:** Immediately stops all active and scheduled background jobs.
+*   **Evidence Badges:** Insights are labeled `measured`, `inferred`, `unknown`, or `mocked`. Unverified claims are downgraded automatically.
 
 ### Demo Mode
-Click **Fast-forward demo** in the top bar (or `⌘K` → `fast-forward demo`) to seed sample data, record a `+24h` **`mocked`** metric, run **Reflector** to write a new lesson, and trigger **Strategist** to draft the next post citing that exact lesson.
+Use **Fast-forward demo** in the top bar (or `⌘K` → `fast-forward demo`) to seed sample data, record a `+24h` **`mocked`** metric, run **Reflector** to write a new lesson, and trigger **Strategist** to draft the next post.
+
+**Demo Assets:** Visual assets, including `home_ss.png`, are located in `assets/home_ss.png`.

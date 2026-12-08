@@ -61,6 +61,8 @@ export type YouTubePrivacyStatus = "public" | "unlisted" | "private";
  * Settings -> Platforms.
  */
 export interface PublishingConfig {
+  /** Public base URL of the app. Used for OAuth redirects and media URLs. */
+  app_url: string | null;
   /** Platforms used when the user does not pick any explicitly. */
   default_platforms: SocialPlatform[];
   /** TikTok privacy. `null` keeps the connected account's own default. */

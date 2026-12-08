@@ -401,7 +401,15 @@ export function AgentCanvas() {
           )}
 
           {messages.map((msg) => (
-            <CanvasBubble key={msg.id} message={msg} />
+            <CanvasBubble
+              key={msg.id}
+              message={msg}
+              busyCreative={busyCreative}
+              patchCreative={patchCreative}
+              renderAd={renderAd}
+              publishCreative={publishCreative}
+              fetchMetrics={fetchMetrics}
+            />
           ))}
 
           {running && (
@@ -646,7 +654,21 @@ export function AgentCanvas() {
 
 /* ------------------------------------------------------------- message view */
 
-function CanvasBubble({ message }: { message: CanvasMessage }) {
+function CanvasBubble({
+  message,
+  busyCreative,
+  patchCreative,
+  renderAd,
+  publishCreative,
+  fetchMetrics,
+}: {
+  message: CanvasMessage;
+  busyCreative: string | null;
+  patchCreative: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  renderAd: (id: string, format: string) => Promise<void>;
+  publishCreative: (id: string) => Promise<void>;
+  fetchMetrics: (id: string) => Promise<void>;
+}) {
   const isUser = message.role === "user";
 
   return (
@@ -663,7 +685,15 @@ function CanvasBubble({ message }: { message: CanvasMessage }) {
 
       <div className={isUser ? "max-w-[80%] space-y-2" : "w-full space-y-3"}>
         {message.blocks.map((block, index) => (
-          <CanvasBlockView key={index} block={block} />
+          <CanvasBlockView
+            key={index}
+            block={block}
+            busyCreative={busyCreative}
+            patchCreative={patchCreative}
+            renderAd={renderAd}
+            publishCreative={publishCreative}
+            fetchMetrics={fetchMetrics}
+          />
         ))}
       </div>
     </div>
@@ -843,13 +873,50 @@ function VisionCard({ notes }: { notes: VisionNotes }) {
 function CreativeCard({
   creative,
   campaign,
+  busyKey,
+  onPatch,
+  onRender,
+  onPublish,
+  onMetrics,
 }: {
   creative: Creative;
   campaign: Campaign | null;
+  busyKey: string | null;
+  onPatch: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onRender: (id: string, format: string) => Promise<void>;
+  onPublish: (id: string) => Promise<void>;
+  onMetrics: (id: string) => Promise<void>;
 }) {
   const rendered = creative.payload.rendered_url as string | undefined;
   const isApproved = creative.status === "approved";
   const isPublished = creative.status === "published";
+  const [hook, setHook] = useState(creative.payload.hook ?? "");
+  const [caption, setCaption] = useState(creative.payload.caption ?? "");
+
+  useEffect(() => {
+    setHook(creative.payload.hook ?? "");
+    setCaption(creative.payload.caption ?? "");
+  }, [creative.id, creative.payload.hook, creative.payload.caption]);
+
+  // Inline edits are debounced so every keystroke does not hit the API.
+  const hookTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function commitHook(value: string) {
+    setHook(value);
+    if (hookTimer.current) clearTimeout(hookTimer.current);
+    hookTimer.current = setTimeout(() => {
+      void onPatch(creative.id, { payload: { hook: value } });
+    }, 600);
+  }
+
+  function commitCaption(value: string) {
+    setCaption(value);
+    if (captionTimer.current) clearTimeout(captionTimer.current);
+    captionTimer.current = setTimeout(() => {
+      void onPatch(creative.id, { payload: { caption: value } });
+    }, 600);
+  }
 
   return (
     <article className="overflow-hidden rounded-md border border-border bg-card">
@@ -893,22 +960,14 @@ function CreativeCard({
 
         <div className="space-y-2">
           <Input
-            value={creative.payload.hook ?? ""}
-            onChange={(e) =>
-              void onHookChange(creative, e.target.value, (next) =>
-                onCreativeChange(creative.id, next)
-              )
-            }
+            value={hook}
+            onChange={(e) => commitHook(e.target.value)}
             className="h-8 text-xs font-medium"
           />
           <Textarea
             rows={5}
-            value={creative.payload.caption ?? ""}
-            onChange={(e) =>
-              void onHookChange(creative, e.target.value, (next) =>
-                onCreativeChange(creative.id, next)
-              )
-            }
+            value={caption}
+            onChange={(e) => commitCaption(e.target.value)}
             className="text-xs"
           />
 
@@ -950,7 +1009,7 @@ function CreativeCard({
             size="sm"
             variant={isApproved ? "ghost" : "outline"}
             onClick={() =>
-              void onCreativeChange(creative.id, {
+              void onPatch(creative.id, {
                 status: isApproved ? "draft" : "approved",
               })
             }
@@ -964,6 +1023,7 @@ function CreativeCard({
           size="sm"
           variant="outline"
           onClick={() => void onRender(creative.id, "story")}
+          disabled={busyKey === `render-${creative.id}`}
         >
           <Wand2 className="size-3.5" />
           9:16
@@ -972,6 +1032,7 @@ function CreativeCard({
           size="sm"
           variant="outline"
           onClick={() => void onRender(creative.id, "feed")}
+          disabled={busyKey === `render-${creative.id}`}
         >
           <ImagePlus className="size-3.5" />
           1:1
@@ -982,6 +1043,7 @@ function CreativeCard({
             size="sm"
             variant="outline"
             onClick={() => void onMetrics(creative.id)}
+            disabled={busyKey === `metrics-${creative.id}`}
           >
             <Eye className="size-3.5" />
             Metrics
@@ -990,14 +1052,18 @@ function CreativeCard({
           <Button
             size="sm"
             onClick={() => void onPublish(creative.id)}
-            disabled={!isApproved}
+            disabled={!isApproved || busyKey === `publish-${creative.id}`}
             title={
               isApproved
                 ? "Publish this ad"
                 : "Approve the ad before publishing"
             }
           >
-            <Upload className="size-3.5" />
+            {busyKey === `publish-${creative.id}` ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Upload className="size-3.5" />
+            )}
             Publish
           </Button>
         )}
@@ -1026,65 +1092,4 @@ function CreativeCard({
       </div>
     </article>
   );
-}
-
-/* --------------------------------------------------- creative card actions */
-
-/**
- * The creative card renders inside the canvas message tree, but the network
- * calls live in the parent so the whole tree re-renders consistently.
- * These module-level handlers are wired through a small event bus below.
- */
-
-type CreativeAction = "patch" | "render" | "publish" | "metrics";
-
-const listeners = new Set<
-  (id: string, action: CreativeAction, payload?: unknown) => void
->();
-
-export function onCreativeChange(
-  id: string,
-  payload: Record<string, unknown>
-) {
-  listeners.forEach((fn) => fn(id, "patch", payload));
-}
-
-export function onRender(id: string, format: string) {
-  listeners.forEach((fn) => fn(id, "render", format));
-}
-
-export function onPublish(id: string) {
-  listeners.forEach((fn) => fn(id, "publish"));
-}
-
-export function onMetrics(id: string) {
-  listeners.forEach((fn) => fn(id, "metrics"));
-}
-
-/** Debounced inline edit of a creative field. */
-async function onHookChange(
-  creative: Creative,
-  value: string,
-  commit: (payload: Record<string, unknown>) => void
-) {
-  commit({ payload: { hook: value } });
-}
-
-export function useCreativeBridge() {
-  useEffect(() => {
-    const handler = (
-      id: string,
-      action: CreativeAction,
-      payload?: unknown
-    ) => {
-      const event = new CustomEvent("roam:creative-action", {
-        detail: { id, action, payload },
-      });
-      window.dispatchEvent(event);
-    };
-    listeners.add(handler);
-    return () => {
-      listeners.delete(handler);
-    };
-  }, []);
 }

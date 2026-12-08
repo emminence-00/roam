@@ -16,6 +16,7 @@ import {
   type AllowedPlatform,
 } from "@/lib/publishing";
 import type {
+  Asset,
   Campaign,
   Creative,
   PlatformPostResult,

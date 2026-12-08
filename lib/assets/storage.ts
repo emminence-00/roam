@@ -136,7 +136,9 @@ export async function readVideoDuration(
       "-show_format",
       filePath,
     ]);
-    const parsed = JSON.parse(stdout) as { format?: { duration?: string } };
+    const parsed = JSON.parse(stdout.toString("utf8")) as {
+      format?: { duration?: string };
+    };
     const duration = Number(parsed.format?.duration);
     return Number.isFinite(duration) ? Math.round(duration * 10) / 10 : null;
   } catch {
@@ -345,7 +347,10 @@ async function runBinary(
     encoding: "buffer",
     maxBuffer: 32 * 1024 * 1024,
   });
-  return { stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout), stderr: String(stderr ?? "") };
+  return {
+    stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? []),
+    stderr: String(stderr ?? ""),
+  };
 }
 
 export { createReadStream, statSync };

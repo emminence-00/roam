@@ -391,6 +391,27 @@ export async function getTopAndBottomAngles(): Promise<{
   };
 }
 
+/** Sets an angle score outright (used to seed known-good angles). */
+export async function setAngleScore(
+  angleKey: string,
+  wins: number,
+  losses: number,
+  promoted = false
+): Promise<AngleScore> {
+  const store = await getStore();
+  return store.upsert<AngleScore>(
+    "angle_scores",
+    {
+      angle_key: angleKey,
+      wins,
+      losses,
+      promoted,
+      updated_at: now(),
+    },
+    "angle_key"
+  );
+}
+
 export async function upsertAngleScore(
   angleKey: string,
   won: boolean,

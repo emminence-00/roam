@@ -157,7 +157,7 @@ export async function POST(req: Request) {
           send({
             type: "block",
             messageId,
-            block: { kind: "vision", notes: vision, assetId: asset?.id ?? null },
+            block: { kind: "vision", notes: vision },
           });
         } else {
           pushStep(

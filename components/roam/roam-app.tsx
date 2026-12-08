@@ -13,6 +13,7 @@ import {
   Square,
 } from "lucide-react";
 import { ApprovalCard } from "@/components/roam/approval-card";
+import { AgentCanvas } from "@/components/roam/agent-canvas";
 import { DashboardPanel } from "@/components/roam/dashboard";
 import { EvidenceBadge } from "@/components/roam/evidence-badge";
 import { LessonCard } from "@/components/roam/lesson-card";
@@ -23,7 +24,6 @@ import {
 import { PlatformSettingsPanel } from "@/components/roam/platform-settings";
 import { RunLogPanel } from "@/components/roam/run-log-panel";
 import { Sidebar } from "@/components/roam/sidebar";
-import { StudioPanel } from "@/components/roam/studio";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -53,7 +53,7 @@ import type {
 } from "@/lib/types";
 import type { ModelDescriptor } from "@/lib/llm/catalog";
 
-type MainView = "chat" | "studio" | "dashboard";
+type MainView = "canvas" | "chat" | "dashboard";
 
 interface StoreInfoPayload {
   kind: "supabase" | "local";
@@ -99,7 +99,7 @@ export function RoamApp() {
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [view, setView] = useState<MainView>("chat");
+  const [view, setView] = useState<MainView>("canvas");
 
   // Settings form state
   const [nicheDraft, setNicheDraft] = useState("");
@@ -479,8 +479,8 @@ export function RoamApp() {
         <nav className="flex shrink-0 items-center gap-1 border-b border-border bg-card/60 px-3 py-1.5 md:px-5">
           {(
             [
+              ["canvas", "Agent"],
               ["chat", "Chat"],
-              ["studio", "Studio"],
               ["dashboard", "Dashboard"],
             ] as Array<[MainView, string]>
           ).map(([id, label]) => (
@@ -516,6 +516,13 @@ export function RoamApp() {
               Resume
             </Button>
           </div>
+        )}
+
+        {/* Agent Canvas */}
+        {view === "canvas" && (
+          <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <AgentCanvas />
+          </main>
         )}
 
         {/* Chat Thread */}
@@ -659,13 +666,6 @@ export function RoamApp() {
             )}
           </div>
         </main>
-        )}
-
-        {/* Studio */}
-        {view === "studio" && (
-          <main className="flex-1 overflow-y-auto px-4 py-5">
-            <StudioPanel />
-          </main>
         )}
 
         {/* Dashboard */}
