@@ -2,46 +2,21 @@ import type { LlmProviderId } from "@/lib/types";
 
 export type { LlmProviderId };
 
-export interface LlmToolSchema {
-  type: "object";
-  properties: Record<string, unknown>;
-  required?: string[];
-}
+export type LlmRole = "user" | "assistant";
 
-export interface LlmToolDefinition {
-  name: string;
-  description: string;
-  schema: LlmToolSchema;
-}
-
-export interface ToolUseCall {
-  id: string;
-  name: string;
-  input: Record<string, unknown>;
-}
-
-export type LlmRole = "user" | "assistant" | "tool";
-
-/** Provider-neutral message used by the agent loop. */
+/** Provider-neutral message used by the LLM layer. */
 export interface LlmMessage {
   role: LlmRole;
   content: string;
   /** Image URLs (https or data URLs) attached to a user message. */
   images?: string[];
-  /** Tool calls emitted by the assistant (assistant messages only). */
-  toolCalls?: ToolUseCall[];
-  /** Correlation id of the tool call this result answers (tool messages only). */
-  toolCallId?: string;
-  /** Name of the tool that produced this result (tool messages only). */
-  toolName?: string;
 }
 
-export type LlmStopReason = "tool_use" | "end_turn" | "max_tokens" | "error";
+export type LlmStopReason = "end_turn" | "max_tokens" | "error";
 
 export interface LlmTurn {
   stopReason: LlmStopReason | null;
   text: string;
-  toolCalls: ToolUseCall[];
   tokensUsed: number;
   model: string;
   provider: LlmProviderId;
@@ -50,9 +25,13 @@ export interface LlmTurn {
 export interface LlmRequest {
   system: string;
   messages: LlmMessage[];
-  tools?: LlmToolDefinition[];
   maxTokens?: number;
   temperature?: number;
   /** Ask the provider for JSON-only output when it supports it. */
   jsonMode?: boolean;
+  /**
+   * Extra provider-specific body fields. Merged over the model's own
+   * `extraBody` from the catalog, so callers can override it per request.
+   */
+  extraBody?: Record<string, unknown>;
 }

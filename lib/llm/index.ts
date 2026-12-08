@@ -16,12 +16,7 @@ import {
 import type { ResolvedModelConfig } from "./config";
 import { anthropicComplete } from "./providers/anthropic";
 import { nvidiaCompatibleComplete, nvidiaComplete } from "./providers/nvidia";
-import type {
-  LlmMessage,
-  LlmRequest,
-  LlmToolDefinition,
-  LlmTurn,
-} from "./types";
+import type { LlmRequest, LlmTurn } from "./types";
 
 export * from "./types";
 export {
@@ -74,33 +69,6 @@ async function withFallbacks<T>(
   throw new Error(`All model attempts failed -> ${errors.join(" | ")}`);
 }
 
-export interface AgentModelParams {
-  system: string;
-  messages: LlmMessage[];
-  tools: LlmToolDefinition[];
-  maxTokens?: number;
-  temperature?: number;
-  model?: string;
-}
-
-/** One turn of the tool-use agent loop against the configured agent model. */
-export async function callAgentModel(params: AgentModelParams): Promise<LlmTurn> {
-  const config = await resolveModelConfig();
-  const model = params.model ?? config.agent_model;
-
-  const request: LlmRequest = {
-    system: params.system,
-    messages: params.messages,
-    tools: params.tools,
-    maxTokens: params.maxTokens ?? config.max_tokens,
-    temperature: params.temperature ?? config.temperature,
-  };
-
-  return withFallbacks(model, config.fallback_models, (candidate) =>
-    runModel(candidate, request)
-  );
-}
-
 function extractJsonString(raw: string): string {
   const trimmed = raw.trim();
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -128,7 +96,11 @@ export interface StrictJsonResult<T> {
 
 /**
  * Calls the configured JSON model expecting strict JSON output.
- * Retries once on JSON parse failure (agent invariant #5).
+ *
+ * Retries once on JSON parse failure (agent invariant #5). An empty body is
+ * treated as a failure too: reasoning models can spend the whole token
+ * budget on their trace and return nothing, so the retry asks for more room
+ * and turns the reasoning trace off.
  */
 export async function generateStrictJson<T>(
   params: StrictJsonParams
@@ -140,7 +112,10 @@ export async function generateStrictJson<T>(
   let totalTokens = 0;
   let usedModel = model;
 
-  const attempt = async (extraInstruction?: string): Promise<string> => {
+  const attempt = async (
+    extraInstruction?: string,
+    overrides?: Partial<LlmRequest>
+  ): Promise<string> => {
     const request: LlmRequest = {
       system: baseSystem,
       messages: [
@@ -155,6 +130,7 @@ export async function generateStrictJson<T>(
       maxTokens: params.maxTokens ?? config.max_tokens,
       temperature: config.temperature,
       jsonMode: true,
+      ...overrides,
     };
 
     const turn = await withFallbacks(model, config.fallback_models, (candidate) =>
@@ -165,16 +141,32 @@ export async function generateStrictJson<T>(
     return turn.text;
   };
 
+  const parse = (raw: string): T => JSON.parse(extractJsonString(raw)) as T;
+
   const firstRaw = await attempt();
   try {
-    const parsed = JSON.parse(extractJsonString(firstRaw)) as T;
-    return { data: parsed, tokensUsed: totalTokens, model: usedModel };
+    return { data: parse(firstRaw), tokensUsed: totalTokens, model: usedModel };
   } catch {
+    // A reasoning model can burn the whole token budget on its trace and
+    // leave nothing behind. Retry with the trace off and more headroom.
+    const retryOverrides: Partial<LlmRequest> = {};
+    if (!firstRaw.trim()) {
+      retryOverrides.extraBody = {
+        chat_template_kwargs: { enable_thinking: false },
+      };
+      retryOverrides.maxTokens = Math.max(
+        (params.maxTokens ?? config.max_tokens) * 2,
+        8000
+      );
+    }
+
     const secondRaw = await attempt(
-      "Your previous response was not valid JSON. Output ONLY a single strictly valid JSON object."
+      firstRaw.trim()
+        ? "Your previous response was not valid JSON. Output ONLY a single strictly valid JSON object."
+        : "Your previous response was empty. Output ONLY a single strictly valid JSON object, with no preamble.",
+      retryOverrides
     );
-    const parsed = JSON.parse(extractJsonString(secondRaw)) as T;
-    return { data: parsed, tokensUsed: totalTokens, model: usedModel };
+    return { data: parse(secondRaw), tokensUsed: totalTokens, model: usedModel };
   }
 }
 
@@ -208,7 +200,7 @@ export async function analyzeImage<T>(
 
 /** Models the UI can offer for a given role. */
 export function modelsForRole(
-  role: "agent" | "json" | "vision",
+  role: "copy" | "json" | "vision",
   provider?: ModelConfig["provider"]
 ): ModelDescriptor[] {
   if (role === "vision") return listModels({ provider, capability: "vision" });

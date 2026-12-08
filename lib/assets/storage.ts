@@ -70,8 +70,15 @@ function appBaseUrl(): string {
   return raw.trim().replace(/\/+$/, "");
 }
 
+/**
+ * URL the browser can use to reach the proxied asset.
+ *
+ * Kept relative so it keeps working when the app runs on a different port
+ * or domain than `NEXT_PUBLIC_APP_URL`. Server-side callers that need an
+ * absolute URL go through `resolveAssetUrl`.
+ */
 function assetProxyUrl(id: string): string {
-  return `${appBaseUrl()}/api/assets/file/${id}`;
+  return `/api/assets/file/${id}`;
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -183,6 +190,9 @@ export async function extractVideoFrame(
  * Cloudflare R2 is used when its credentials are configured, then Supabase
  * Storage when a service-role key is present; otherwise the file is written to
  * `data/uploads` and served by `/api/assets/file/[id]`.
+ *
+ * Pass `id` when the file will also become an `assets` row: the proxied
+ * public URL is built from that id, so it has to match the row's primary key.
  */
 export async function storeAssetFile(params: {
   buffer: Buffer;

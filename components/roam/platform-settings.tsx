@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ExternalLink, Loader2, Plug, Unplug } from "lucide-react";
+import { Copy, ExternalLink, Loader2, Plug, Settings2, Trash2, Unplug } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,6 +30,9 @@ interface PlatformSetup {
   missing: string[];
   redirectUri: string;
   requiredEnv: string[];
+  source: "database" | "env" | null;
+  clientId: string;
+  hasSecret: boolean;
 }
 
 interface PlatformInfo {
@@ -55,6 +58,7 @@ interface PlatformInfo {
 interface PlatformsPayload {
   configured: boolean;
   backend?: string;
+  app_url?: string;
   error?: string;
   profile: { username: string; display_name: string | null } | null;
   platforms: PlatformInfo[];
@@ -95,6 +99,52 @@ const YOUTUBE_CATEGORIES: Array<{ value: string; label: string }> = [
   { value: "28", label: "Science & Technology" },
 ];
 
+/** Where the user creates the OAuth app, and what its fields are called. */
+const APP_SETUP: Record<
+  SocialPlatform,
+  {
+    consoleUrl: string;
+    consoleLabel: string;
+    idLabel: string;
+    secretLabel: string;
+    steps: string[];
+  }
+> = {
+  instagram: {
+    consoleUrl: "https://developers.facebook.com/apps",
+    consoleLabel: "Meta for Developers",
+    idLabel: "Instagram App ID",
+    secretLabel: "Instagram App Secret",
+    steps: [
+      "Create an app and add the Instagram product → API setup with Instagram login.",
+      "Copy the Instagram App ID and App Secret into the fields below.",
+      "In Business login settings, paste the redirect URI shown below.",
+    ],
+  },
+  tiktok: {
+    consoleUrl: "https://developers.tiktok.com/apps",
+    consoleLabel: "TikTok for Developers",
+    idLabel: "Client key",
+    secretLabel: "Client secret",
+    steps: [
+      "Create an app and add Login Kit + Content Posting API.",
+      "Copy the Client key and Client secret into the fields below.",
+      "Add the redirect URI shown below to the app's Login Kit settings.",
+    ],
+  },
+  youtube: {
+    consoleUrl: "https://console.cloud.google.com/apis/credentials",
+    consoleLabel: "Google Cloud Console",
+    idLabel: "OAuth Client ID",
+    secretLabel: "OAuth Client secret",
+    steps: [
+      "Create a project and enable the YouTube Data API v3.",
+      "Create an OAuth client ID of type Web application.",
+      "Add the redirect URI shown below as an authorized redirect URI.",
+    ],
+  },
+};
+
 export function PlatformSettingsPanel({
   config,
   onChange,
@@ -102,6 +152,10 @@ export function PlatformSettingsPanel({
   const [data, setData] = useState<PlatformsPayload | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [setupOpen, setSetupOpen] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState<
+    Record<string, { clientId: string; clientSecret: string }>
+  >({});
 
   const effective: PublishingConfig = { ...DEFAULT_CONFIG, ...(config ?? {}) };
 
@@ -173,6 +227,90 @@ export function PlatformSettingsPanel({
     }
   }
 
+  function draftFor(platform: PlatformInfo) {
+    return (
+      drafts[platform.id] ?? {
+        clientId: platform.setup?.clientId ?? "",
+        clientSecret: "",
+      }
+    );
+  }
+
+  function setDraft(
+    platform: PlatformInfo,
+    patch: Partial<{ clientId: string; clientSecret: string }>
+  ) {
+    setDrafts((current) => ({
+      ...current,
+      [platform.id]: { ...draftFor(platform), ...patch },
+    }));
+  }
+
+  async function saveCredentials(platform: PlatformInfo) {
+    const draft = draftFor(platform);
+    setBusy(`save-${platform.id}`);
+    try {
+      const res = await fetch("/api/platforms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_credentials",
+          platform: platform.id,
+          client_id: draft.clientId,
+          client_secret: draft.clientSecret,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error ?? "Could not save the app");
+      toast.success(`${platform.label} app saved. You can connect now.`);
+      setDrafts((current) => ({
+        ...current,
+        [platform.id]: { ...draftFor(platform), clientSecret: "" },
+      }));
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save the app");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeCredentials(platform: PlatformInfo) {
+    setBusy(`remove-${platform.id}`);
+    try {
+      const res = await fetch("/api/platforms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_credentials",
+          platform: platform.id,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error ?? "Could not remove the app");
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[platform.id];
+        return next;
+      });
+      toast.success(`${platform.label} app removed.`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not remove the app");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copyRedirectUri(uri: string) {
+    try {
+      await navigator.clipboard.writeText(uri);
+      toast.success("Redirect URI copied");
+    } catch {
+      toast.message(uri);
+    }
+  }
+
   return (
     <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3">
       <div className="flex items-center justify-between">
@@ -196,7 +334,7 @@ export function PlatformSettingsPanel({
       {!data?.configured && (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
           {data?.error ??
-            "No publishing OAuth app is configured. Add Instagram, TikTok or Google credentials to .env.local and restart the app."}
+            "No platform app is set up yet. Open App setup on a platform below, paste its credentials, then press Connect. Nothing to edit on the server."}
         </div>
       )}
 
@@ -205,6 +343,24 @@ export function PlatformSettingsPanel({
           {data.error}
         </div>
       )}
+
+      <div className="space-y-1 rounded-md border border-border bg-card p-2.5">
+        <label className="text-[11px] font-medium text-muted-foreground">
+          Public app URL
+        </label>
+        <Input
+          value={effective.app_url ?? ""}
+          placeholder={data?.app_url || "https://your-app.example.com"}
+          onChange={(e) => update({ app_url: e.target.value || null })}
+          className="h-8 text-xs"
+        />
+        <p className="text-[10px] text-muted-foreground">
+          Used for the OAuth redirect and for the media platforms download.
+          Leave empty to use the server default
+          {data?.app_url ? ` (${data.app_url})` : ""}. Applied when you save
+          these settings.
+        </p>
+      </div>
 
       {data?.platforms.map((platform) => (
         <div
@@ -255,7 +411,7 @@ export function PlatformSettingsPanel({
                   }
                   title={
                     platform.setup?.configured === false
-                      ? `Add ${platform.setup.missing.join(", ")} to .env.local`
+                      ? `Add its ${platform.setup.missing.join(" and ")} in App setup below`
                       : undefined
                   }
                 >
@@ -276,20 +432,131 @@ export function PlatformSettingsPanel({
             {platform.requiresTitle && " A title is required."}
           </p>
 
-          {platform.setup && !platform.setup.configured ? (
-            <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] text-amber-700 dark:text-amber-300">
-              Add {platform.setup.missing.join(", ")} to{" "}
-              <code>.env.local</code> and restart. Redirect URI:{" "}
-              <code className="break-all">{platform.setup.redirectUri}</code>
-            </p>
-          ) : null}
+          <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSetupOpen((current) => ({
+                    ...current,
+                    [platform.id]: !current[platform.id],
+                  }))
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-primary"
+              >
+                <Settings2 className="size-3" />
+                {setupOpen[platform.id] ? "Hide app setup" : "App setup"}
+              </button>
+              {platform.setup?.source ? (
+                <Badge variant="outline" className="text-[10px]">
+                  {platform.setup.source === "database"
+                    ? "credentials saved in Roam"
+                    : "credentials from .env.local"}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="text-[10px]">
+                  no credentials yet
+                </Badge>
+              )}
+            </div>
 
-          {platform.setup?.configured && !platform.connected ? (
-            <p className="text-[10px] text-muted-foreground">
-              Redirect URI to allow in the provider console:{" "}
-              <code className="break-all">{platform.setup.redirectUri}</code>
-            </p>
-          ) : null}
+            <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+              <span className="shrink-0">Redirect URI:</span>
+              <code className="break-all">{platform.setup?.redirectUri}</code>
+              <button
+                type="button"
+                aria-label={`Copy ${platform.label} redirect URI`}
+                onClick={() =>
+                  copyRedirectUri(platform.setup?.redirectUri ?? "")
+                }
+                className="shrink-0 text-muted-foreground hover:text-foreground"
+              >
+                <Copy className="size-3" />
+              </button>
+            </div>
+
+            {setupOpen[platform.id] ? (
+              <div className="space-y-2 border-t border-border pt-2">
+                <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-5 text-muted-foreground">
+                  {APP_SETUP[platform.id].steps.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+                <a
+                  href={APP_SETUP[platform.id].consoleUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-primary underline"
+                >
+                  Open {APP_SETUP[platform.id].consoleLabel}
+                  <ExternalLink className="size-3" />
+                </a>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      {APP_SETUP[platform.id].idLabel}
+                    </label>
+                    <Input
+                      value={draftFor(platform).clientId}
+                      onChange={(e) =>
+                        setDraft(platform, { clientId: e.target.value })
+                      }
+                      placeholder="Paste it here"
+                      className="h-8 text-xs"
+                      autoComplete="off"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      {APP_SETUP[platform.id].secretLabel}
+                    </label>
+                    <Input
+                      type="password"
+                      value={draftFor(platform).clientSecret}
+                      onChange={(e) =>
+                        setDraft(platform, { clientSecret: e.target.value })
+                      }
+                      placeholder={
+                        platform.setup?.hasSecret
+                          ? "Saved — leave empty to keep it"
+                          : "Paste it here"
+                      }
+                      className="h-8 text-xs"
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => saveCredentials(platform)}
+                    disabled={busy === `save-${platform.id}`}
+                  >
+                    {busy === `save-${platform.id}` ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : null}
+                    Save app
+                  </Button>
+                  {platform.setup?.source === "database" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => removeCredentials(platform)}
+                      disabled={busy === `remove-${platform.id}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                      Remove
+                    </Button>
+                  ) : null}
+                  <span className="text-[10px] text-muted-foreground">
+                    Encrypted before storage. Never shown again.
+                  </span>
+                </div>
+              </div>
+            ) : null}
+          </div>
 
           {platform.account?.capabilities?.length ? (
             <p className="text-[10px] text-muted-foreground">
@@ -473,33 +740,30 @@ export function PlatformSettingsPanel({
           </p>
           <ol className="list-decimal space-y-1 pl-4">
             <li>
-              Create one OAuth app per platform: Instagram Login for Business
-              (<code>INSTAGRAM_APP_ID</code> / <code>INSTAGRAM_APP_SECRET</code>
-              ), TikTok (<code>TIKTOK_CLIENT_KEY</code> /{" "}
-              <code>TIKTOK_CLIENT_SECRET</code>) or Google (
-              <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>
-              ). Add them to <code>.env.local</code>.
+              Fill in <strong>Public app URL</strong> above with the address
+              this app is reachable on (an HTTPS tunnel or your deployed URL
+              works too), then save these settings.
             </li>
             <li>
-              Set <code>NEXT_PUBLIC_APP_URL</code> to the public HTTPS URL of
-              this app and register{" "}
-              <code>{`{APP_URL}/api/platforms/callback`}</code> as the redirect
-              URI in every provider console.
+              Open <strong>App setup</strong> on the platform you want. Follow
+              the three steps: create the app in the provider console, paste its
+              client id and secret, and copy the redirect URI into the console.
             </li>
             <li>
-              Set <code>ROAM_TOKEN_SECRET</code> to a long random string. OAuth
-              tokens are encrypted with it before they are written to the
-              database.
+              Press <strong>Save app</strong>. Credentials are encrypted and
+              stored in Roam&apos;s own database — no <code>.env.local</code>{" "}
+              editing and no restart needed.
             </li>
             <li>
-              Press <strong>Connect</strong> above. Roam opens the provider,
-              exchanges the code server-side and stores the connection itself —
-              no third-party publishing service involved.
+              Press <strong>Connect</strong>. Roam opens the provider&apos;s
+              authorization page, exchanges the code server-side and stores the
+              account tokens encrypted. No third-party publishing service is
+              involved.
             </li>
             <li>
-              Publishing needs a public media URL for Instagram and TikTok
-              photos. Configure <code>R2_PUBLIC_BASE_URL</code> (or a public
-              domain) so the provider can download the asset.
+              Photo publishing needs a public media URL. If you deploy behind a
+              public URL that is already covered; otherwise set{" "}
+              <code>R2_PUBLIC_BASE_URL</code> to a public bucket/custom domain.
             </li>
           </ol>
           <p>

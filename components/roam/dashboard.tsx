@@ -27,9 +27,7 @@ interface DashboardPayload {
     draft_creatives: number;
     approved_creatives: number;
     published_creatives: number;
-    published_experiments: number;
-    runs: number;
-    failed_runs: number;
+    failed_creatives: number;
     daily_tokens_used: number;
     views: number;
     likes: number;
@@ -170,14 +168,14 @@ export function DashboardPanel() {
           hint={`${data.totals.draft_creatives} draft · ${data.totals.approved_creatives} approved`}
         />
         <Stat
-          label="Published"
+          label="Live posts"
           value={data.totals.published_creatives}
-          hint={`${data.totals.published_experiments} experiment posts`}
+          hint={`${data.totals.failed_creatives} failed`}
         />
         <Stat
-          label="Tokens today"
+          label="Model tokens today"
           value={data.totals.daily_tokens_used}
-          hint={`${data.totals.runs} runs · ${data.totals.failed_runs} failed`}
+          hint={`${data.totals.campaigns} products`}
         />
       </section>
 
@@ -188,7 +186,8 @@ export function DashboardPanel() {
           </h2>
           {data.by_platform.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              No creatives yet. Generate one in the Studio.
+              No creatives yet. Drop a product photo in the agent canvas to
+              start.
             </p>
           ) : (
             <div className="space-y-2">
@@ -257,8 +256,8 @@ export function DashboardPanel() {
         </h2>
         {data.top_creatives.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            Nothing published yet. Publish a creative from the Studio to start
-            collecting real numbers.
+            Nothing published yet. Approve and publish from the agent canvas to
+            start collecting real numbers.
           </p>
         ) : (
           <div className="overflow-x-auto">

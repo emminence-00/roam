@@ -1,5 +1,5 @@
 import type { VisionNotes } from "@/lib/creative/engine";
-import type { Asset, Campaign, Creative, SocialPlatform } from "@/lib/types";
+import type { Asset, Campaign, Creative } from "@/lib/types";
 
 export type { VisionNotes };
 
@@ -36,5 +36,6 @@ export type CanvasEvent =
   | { type: "message"; message: CanvasMessage }
   | { type: "block"; messageId: string; block: CanvasBlock }
   | { type: "step"; messageId: string; step: CanvasStep }
+  | { type: "campaign"; campaign: Campaign }
   | { type: "done"; messageId: string }
   | { type: "error"; message: string };

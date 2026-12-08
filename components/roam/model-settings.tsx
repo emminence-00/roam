@@ -187,7 +187,7 @@ export function ModelSettingsPanel({
       </div>
 
       <ModelSelect
-        label="Agent model (tool use)"
+        label="Copy model (ad writing)"
         value={config?.agent_model ?? ""}
         options={agentModels}
         onChange={(value) => update({ agent_model: value })}
@@ -199,8 +199,8 @@ export function ModelSettingsPanel({
         onChange={(value) => update({ json_model: value })}
       />
       <ModelSelect
-        label="Vision model (creative review)"
-        hint="Used by review_creative to score draft visuals."
+        label="Vision model (reads your product media)"
+        hint="Looks at the uploaded photo before writing the ad."
         value={config?.vision_model ?? ""}
         options={visionModels}
         onChange={(value) => update({ vision_model: value })}

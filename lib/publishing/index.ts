@@ -4,7 +4,11 @@ import type {
   TikTokPrivacyLevel,
   YouTubePrivacyStatus,
 } from "@/lib/types";
-import { appBaseUrl, getPlatformCredentials } from "./config";
+import {
+  resolveAppBaseUrl,
+  resolvePlatformCredentials,
+  type CredentialSource,
+} from "./config";
 import {
   type DecryptedConnection,
   getValidConnection,
@@ -125,8 +129,13 @@ export interface PlatformSetup {
   configured: boolean;
   missing: string[];
   redirectUri: string;
-  /** Env vars the operator must add before this platform can connect. */
+  /** Env vars the operator can use instead of the UI form. */
   requiredEnv: string[];
+  /** "database" = entered in Settings → Platforms, "env" = .env.local. */
+  source: CredentialSource;
+  /** Shown read-only in the UI so the user can recognise the app. */
+  clientId: string;
+  hasSecret: boolean;
 }
 
 const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
@@ -135,21 +144,27 @@ const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
   youtube: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
 };
 
-export function getPlatformSetupStatus(): PlatformSetup[] {
-  return ALLOWED_PLATFORMS.map((platform) => {
-    const credentials = getPlatformCredentials(platform);
-    return {
-      platform,
-      configured: credentials.configured,
-      missing: credentials.missing,
-      redirectUri: credentials.redirectUri,
-      requiredEnv: REQUIRED_ENV[platform],
-    };
-  });
+export async function getPlatformSetupStatus(): Promise<PlatformSetup[]> {
+  return Promise.all(
+    ALLOWED_PLATFORMS.map(async (platform) => {
+      const credentials = await resolvePlatformCredentials(platform);
+      return {
+        platform,
+        configured: credentials.configured,
+        missing: credentials.missing,
+        redirectUri: credentials.redirectUri,
+        requiredEnv: REQUIRED_ENV[platform],
+        source: credentials.source,
+        clientId: credentials.clientId,
+        hasSecret: credentials.hasSecret,
+      };
+    })
+  );
 }
 
-export function isPublishingConfigured(): boolean {
-  return getPlatformSetupStatus().some((status) => status.configured);
+export async function isPublishingConfigured(): Promise<boolean> {
+  const setup = await getPlatformSetupStatus();
+  return setup.some((status) => status.configured);
 }
 
 /* ------------------------------------------------------------ connections */
@@ -212,11 +227,14 @@ export interface ConnectionLink {
   isConnectPage: false;
 }
 
-function safeRedirect(value: string | undefined, platform: AllowedPlatform): string {
-  const fallback = `${appBaseUrl()}/?connected=${platform}`;
+async function safeRedirect(
+  value: string | undefined,
+  platform: AllowedPlatform
+): Promise<string> {
+  const base = await resolveAppBaseUrl();
+  const fallback = `${base}/?connected=${platform}`;
   if (!value) return fallback;
-  if (value.startsWith("/")) return `${appBaseUrl()}${value}`;
-  const base = appBaseUrl();
+  if (value.startsWith("/")) return `${base}${value}`;
   try {
     if (base && new URL(value).origin === new URL(base).origin) return value;
   } catch {
@@ -230,28 +248,28 @@ export async function startPlatformConnection(
   platform: AllowedPlatform,
   redirectUrl?: string
 ): Promise<ConnectionLink> {
-  const credentials = getPlatformCredentials(platform);
+  const credentials = await resolvePlatformCredentials(platform);
   if (!credentials.configured) {
     throw new Error(
-      `${PLATFORM_META[platform].label} is not configured. Add ${credentials.missing.join(
-        ", "
-      )} to .env.local.`
+      `${PLATFORM_META[platform].label} is not configured yet. Add its ${credentials.missing.join(
+        " and "
+      )} in Settings → Platforms.`
     );
   }
 
   const state = signState({
     platform,
-    redirect: safeRedirect(redirectUrl, platform),
+    redirect: await safeRedirect(redirectUrl, platform),
     nonce: crypto.randomUUID(),
     exp: Date.now() + 15 * 60 * 1000,
   });
 
   const url =
     platform === "instagram"
-      ? instagramAuthorizeUrl(state)
+      ? await instagramAuthorizeUrl(state)
       : platform === "tiktok"
-        ? tiktokAuthorizeUrl(state)
-        : youtubeAuthorizeUrl(state);
+        ? await tiktokAuthorizeUrl(state)
+        : await youtubeAuthorizeUrl(state);
 
   return { url, expiresIn: 900, isConnectPage: false };
 }
@@ -355,7 +373,7 @@ export async function disconnectPlatform(
 
   try {
     if (platform === "tiktok") {
-      const credentials = getPlatformCredentials("tiktok");
+      const credentials = await resolvePlatformCredentials("tiktok");
       await jsonFetch("https://open.tiktokapis.com/v2/oauth/revoke/", {
         label: "TikTok",
         method: "POST",

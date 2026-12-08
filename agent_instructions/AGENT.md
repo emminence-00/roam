@@ -1,59 +1,97 @@
 # Instructions for Future Coding Agents
 
-Read this file alongside [`agent_instructions/design.md`](./design.md) before modifying Roam.
+Read this file alongside [`agent_instructions/design.md`](./design.md) before
+modifying Roam.
+
+## 0. What Roam is now
+
+Roam is an AI ad agent with one surface: the canvas. A person drops a product
+photo (or types what they are selling); the agent looks at the media, writes
+platform-native copy, renders real ad images and stops at a single approval
+gate. Background jobs keep the loop moving once ads are live.
+
+The old chat-first product (12-step tool loop, scout/strategist/reflector
+jobs, signals, patterns, experiments, lessons, angle scores, approval cards,
+run logs, fast-forward demo) has been **removed**. Do not reintroduce it.
 
 ## 1. Non-negotiable architectural invariants
 
-1. **Tool Registry decoupling (`lib/tools/`)**
-   - Every tool implements `Tool { name, description, schema, run(input, ctx?) }` in `lib/tools/types.ts`.
-   - Register new tools in `lib/tools/registry.ts` (`TOOLS` array).
-   - **Never modify `lib/agent.ts` to add a new tool.**
+1. **One surface, one approval.**
+    - The canvas (`components/roam/agent-canvas.tsx`) is the product.
+    - There is no chat thread, no sidebar, no job switcher and no run log in
+        the UI.
+    - Nothing publishes without the user's explicit approval. The agent may
+        do everything else on its own.
 
-2. **Pre-execution checks in `lib/agent.ts`**
-   - Before executing *any* tool call inside the 12-step loop, `runAgent` MUST re-check:
-     - `settings.kill_switch` (stop immediately if `true`)
-     - `run.status` (`paused` or `stopped` stops execution immediately)
-     - `dailyTokens >= settings.daily_token_budget`
-     - `autonomy_level` rules
-   - Every tool execution logs a row to `run_steps(run_id, tool, input, output)`.
+2. **The pipeline is one streamed job (`app/api/canvas/pipeline/route.ts`).**
+    - Brief &rarr; vision &rarr; copy &rarr; render &rarr; approval gate.
+    - It narrates itself through `lib/canvas/types.ts` events
+        (`message`, `block`, `step`, `campaign`, `done`).
+    - A step failure must not sink the batch: a render error is reported and
+        the copy stays usable.
 
-3. **Evidence validator (`lib/validator.ts`)**
-   - All signals and lessons pass through `validateEvidence({ claim, label, source_ids })`.
-   - `"measured"` is only allowed if at least one UUID in `source_ids` exists in `tool_results` or `metrics`; otherwise it MUST downgrade to `"inferred"`.
-   - Never surface `source === "mocked"` metrics without a visible `"mocked"` badge (`EvidenceBadge kind="mocked"`).
+3. **One render path (`lib/creative/render.ts`).**
+    - `renderCreativeAd()` is the only place that composites an ad image.
+    - The asset id must be shared between storage and the `assets` row,
+        otherwise the proxied public URL points at a row that does not exist.
 
-4. **Publishing safety & platform lock (`lib/tools/schedule-post.ts`, `lib/publishing/`)**
-   - Platforms are strictly restricted to `["instagram", "tiktok"]` for experiments. Reject anything else via `validateAllowedPlatforms()`.
-   - `schedule_post` MUST refuse any experiment whose `status` is not `"approved"` (or `"scheduled"`).
-   - Every publish MUST include an idempotency key (`roam-exp-${experiment.id}`) and check `exp.upload_job_id` before uploading.
-   - OAuth tokens live in `platform_connections`, encrypted with `ROAM_TOKEN_SECRET`. They are server-only; never expose them (or the OAuth client secrets) in client bundles.
+4. **Publishing safety (`lib/creative/publisher.ts`, `lib/publishing/`).**
+    - A publish MUST refuse any creative that is not `approved`.
+    - Photos publish the rendered ad asset; videos publish the original
+        footage. YouTube is video-only and requires a title, so photo
+        creatives are rejected for YouTube.
+    - OAuth tokens live in `platform_connections`, encrypted with
+        `ROAM_TOKEN_SECRET`. They are server-only; never expose them (or the
+        OAuth client secrets) in client bundles.
+    - `lib/publishing/` is owned by a separate agent. Do not refactor it
+        casually; check before editing.
 
-5. **Strict JSON LLM outputs (`lib/llm/`)**
-   - Any structured LLM call outside tool-calling uses `generateStrictJson<T>()`, which parses JSON and retries once on parse failure.
-   - The LLM layer is provider-neutral: `lib/llm/types.ts` holds the message/tool types, `lib/llm/catalog.ts` the model registry, `lib/llm/config.ts` the resolution order (`settings.model_config` → env vars → auto-detected defaults), and `lib/llm/providers/*` the adapters.
-   - **Never call a provider SDK directly** from `lib/agent.ts` or a tool. Go through `lib/llm` so provider swaps and fallbacks keep working.
-   - Tool definitions are provider-neutral (`LlmToolDefinition`); `toLlmTools()` in `lib/tools/registry.ts` is the only place that converts them.
+5. **Strict JSON LLM outputs (`lib/llm/`).**
+    - Any structured LLM call uses `generateStrictJson<T>()`, which parses
+        JSON and retries once on an empty or unparseable body with thinking
+        disabled and a larger token budget.
+    - The LLM layer is provider-neutral: `lib/llm/types.ts` holds the message
+        types, `lib/llm/catalog.ts` the model registry, `lib/llm/config.ts` the
+        resolution order (`settings.model_config` &rarr; env vars &rarr;
+        auto-detected defaults), and `lib/llm/providers/*` the adapters.
+    - **Never call a provider SDK directly** from app code. Go through
+        `lib/llm` so provider swaps and fallbacks keep working.
 
-6. **UI & Design System (`agent_instructions/design.md`)**
-   - App defaults to light theme (`Field Notes`) with violet (`--primary`) reserved for primary actions and agent activity; dark theme (`Nightshift`) must remain clean and verified.
-   - Use CSS tokens (`bg-card`, `text-muted-foreground`, `shadow-pixel`), never hardcode hex values in React components.
-   - Keep files small and single-purpose.
+6. **Storage is pluggable (`lib/store/`).**
+    - `getStore()` returns the Supabase store or the local JSON fallback.
+    - `lib/db.ts` is the only module that talks to the store. Nothing else
+        builds queries.
 
----
+7. **UI & Design System (`agent_instructions/design.md`).**
+    - Use CSS tokens (`bg-card`, `text-muted-foreground`, `shadow-pixel`),
+        never hardcode hex values in React components.
+    - Keep files small and single-purpose.
 
 ## 2. File map
 
-- `supabase/schema.sql` — Postgres DDL for all 11 tables
-- `supabase/seed.sql` — Sample niche, signals, patterns, angle scores, and demo experiment
-- `lib/types.ts` — Shared TypeScript interfaces matching the DB schema
-- `lib/supabase.ts` — Server-side Supabase client helper
-- `lib/db.ts` — Typed queries and mutations
-- `lib/validator.ts` — `validateEvidence()` and mocked tag helper
-- `lib/llm/` — Provider-neutral LLM layer: `types.ts` (messages/tools), `catalog.ts` (model registry), `config.ts` (provider + model resolution), `providers/` (`anthropic.ts`, `nvidia.ts`, `openai-compatible.ts`), `index.ts` (`generateStrictJson()`, `callAgentModel()`, `analyzeImage()`)
-- `lib/assets/preview.ts` — Draft preview card builder (SVG) + PNG rasterizer used by the vision reviewer
-- `lib/publishing/` — self-hosted OAuth + publishing backend (Instagram Graph, TikTok Content Posting, YouTube Data API) + platform validator
-- `lib/tools/*` — Modular `Tool` implementations + `registry.ts`
-- `lib/agent.ts` — `runAgent(goal, jobName)` 12-step loop + memory context assembly
-- `inngest/client.ts`, `inngest/jobs.ts` — 5 scheduled/event-driven jobs (`scout`, `strategist`, `publisher`, `analyst`, `reflector`)
-- `app/api/**` — Route handlers (`/api/inngest`, `/api/state`, `/api/chat`, `/api/runs/[id]/control`, `/api/settings`, `/api/models`, `/api/experiments/[id]`, `/api/demo/fast-forward`, `/api/assets/preview`)
-- `components/roam/**` — Chat-first UI components (`roam-app.tsx`, `sidebar.tsx`, `run-log-panel.tsx`, `approval-card.tsx`, `lesson-card.tsx`, `evidence-badge.tsx`, `tool-call-row.tsx`)
+*   `supabase/schema.sql` — Postgres DDL for the current schema
+*   `supabase/migrations/` — ordered migrations; the legacy research tables
+    are dropped by `20261209000200_drop_legacy_research_tables.sql`
+*   `lib/types.ts` — shared TypeScript interfaces matching the DB schema
+*   `lib/store/` — Supabase and local JSON backends behind one interface
+*   `lib/db.ts` — typed queries and mutations (the only store caller)
+*   `lib/llm/` — provider-neutral LLM layer (`types.ts`, `catalog.ts`,
+    `config.ts`, `providers/`, `index.ts`)
+*   `lib/creative/` — `engine.ts` (vision + copy), `render.ts` (ad images),
+    `publisher.ts` (publishing + UTM), `agent.ts` (next variant from measured
+    results)
+*   `lib/assets/storage.ts` — file storage (R2 &rarr; Supabase Storage &rarr;
+    local disk) and media probing
+*   `lib/publishing/` — self-hosted OAuth + publishing backend (Instagram
+    Graph, TikTok Content Posting, YouTube Data API)
+*   `lib/canvas/types.ts` — canvas event and block types
+*   `app/api/**` — route handlers (`/api/canvas/pipeline`, `/api/assets/*`,
+    `/api/campaigns/*`, `/api/creatives/*`, `/api/platforms`,
+    `/api/dashboard`, `/api/state`, `/api/settings`, `/api/models`,
+    `/api/inngest`)
+*   `components/roam/**` — `roam-app.tsx` (shell), `agent-canvas.tsx`
+    (canvas), `dashboard.tsx` (results), `model-settings.tsx`,
+    `platform-settings.tsx`
+*   `documentation/architecture.md` — the full architecture write-up
+*   `documentation/platform-setup.md` — TikTok / YouTube / Instagram setup
+    guide (rendered in-app at `/documentation/platform-setup`)

@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import {
+  deletePublishingApp,
+  getPublishingApp,
+  savePublishingApp,
+} from "@/lib/db";
+import {
   ALLOWED_PLATFORMS,
   PLATFORM_META,
   disconnectPlatform,
@@ -10,6 +15,8 @@ import {
   startPlatformConnection,
   type AllowedPlatform,
 } from "@/lib/publishing";
+import { encryptSecret } from "@/lib/publishing/crypto";
+import { resolveAppBaseUrl } from "@/lib/publishing/config";
 
 export const dynamic = "force-dynamic";
 
@@ -24,14 +31,17 @@ function platformFrom(value: unknown): AllowedPlatform | null {
  * and the settings the user needs (TikTok privacy levels, YouTube visibility).
  */
 export async function GET() {
-  const setup = getPlatformSetupStatus();
+  const [setup, configured, appUrl] = await Promise.all([
+    getPlatformSetupStatus(),
+    isPublishingConfigured(),
+    resolveAppBaseUrl(),
+  ]);
 
-  if (!isPublishingConfigured()) {
+  if (!configured) {
     return NextResponse.json({
       configured: false,
       backend: "self-hosted",
-      error:
-        "No publishing OAuth app is configured yet. Add Instagram, TikTok or Google credentials to .env.local and restart the app.",
+      app_url: appUrl,
       setup,
       profile: null,
       platforms: ALLOWED_PLATFORMS.map((id) => ({
@@ -59,6 +69,7 @@ export async function GET() {
     return NextResponse.json({
       configured: true,
       backend: "self-hosted",
+      app_url: appUrl,
       setup,
       profile: {
         username: snapshot.username,
@@ -80,6 +91,7 @@ export async function GET() {
       {
         configured: true,
         backend: "self-hosted",
+        app_url: appUrl,
         setup,
         error:
           err instanceof Error
@@ -97,7 +109,10 @@ export async function GET() {
   }
 }
 
-/** Starts a self-hosted OAuth connection or disconnects a platform. */
+/**
+ * Starts a self-hosted OAuth connection, disconnects a platform, or saves the
+ * OAuth app credentials the user pastes into Settings → Platforms.
+ */
 export async function POST(req: Request) {
   try {
     const body = (await req.json()) as Record<string, unknown>;
@@ -130,8 +145,51 @@ export async function POST(req: Request) {
       return NextResponse.json({ platform, disconnected: true });
     }
 
+    if (action === "save_credentials") {
+      const clientId = String(body.client_id ?? "").trim();
+      const clientSecret = String(body.client_secret ?? "").trim();
+      if (!clientId) {
+        return NextResponse.json(
+          { error: "Enter the app's client id first." },
+          { status: 400 }
+        );
+      }
+
+      const existing = await getPublishingApp(platform);
+      if (!clientSecret && !existing?.client_secret) {
+        return NextResponse.json(
+          { error: "Enter the app's client secret." },
+          { status: 400 }
+        );
+      }
+
+      // An empty secret keeps the one already stored (write-only field).
+      await savePublishingApp({
+        platform,
+        client_id: clientId,
+        client_secret: clientSecret
+          ? encryptSecret(clientSecret)
+          : existing!.client_secret,
+      });
+
+      const setup = await getPlatformSetupStatus();
+      return NextResponse.json({
+        platform,
+        saved: true,
+        setup: setup.find((item) => item.platform === platform) ?? null,
+      });
+    }
+
+    if (action === "delete_credentials") {
+      await deletePublishingApp(platform);
+      return NextResponse.json({ platform, deleted: true });
+    }
+
     return NextResponse.json(
-      { error: "action must be 'connect' or 'disconnect'" },
+      {
+        error:
+          "action must be 'connect', 'disconnect', 'save_credentials' or 'delete_credentials'",
+      },
       { status: 400 }
     );
   } catch (err) {

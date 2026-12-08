@@ -2,42 +2,124 @@
 
 ## System Overview
 
-Roam is organized into four thin layers:
+Roam is an AI ad agent with one surface: the canvas. A person drops a product
+photo (or types what they are selling), the agent looks at the media, writes
+platform-native copy, renders real ad images and stops at a single approval
+gate. Background jobs keep the loop moving once ads are live.
 
-1. **Persistence (`supabase/schema.sql`, `lib/db.ts`)**
-   - `settings`: Active niche, brand profile JSON, `autonomy_level` (default `2`), `daily_post_cap`, `daily_token_budget`, `kill_switch`.
-   - `runs` & `run_steps`: Every agent invocation creates a `runs` row (`running | paused | stopped | done | failed`) and logs each tool call to `run_steps`.
-   - `tool_results`: Immutable store for external tool payloads (`reddit_search`, `hashtag_suggestions`, `generate_image`, `platform_publish`, `platform_analytics`).
-   - `platform_connections`: One encrypted OAuth connection per platform (`instagram | tiktok | youtube`). Access/refresh tokens are AES-256-GCM encrypted with `ROAM_TOKEN_SECRET` before insert.
-   - `scheduled_posts`: Roam's own scheduler for Studio creatives (`pending | running | published | failed`).
-   - `signals` & `patterns`: Demand signals (`question | unmet_need | overlooked`) and decomposed trend patterns (`niche`, `emotion`, `mechanic`, `format`, `why_it_works`).
-   - `experiments` & `metrics`: Creative experiments (`exploit | explore_random | outside_category`), approval status lifecycle, UTM tracking, and `+24h / +72h / +7d` metrics (`platform | manual | mocked`).
-   - `lessons` & `angle_scores`: Reflector memory loop tracking wins/losses and promoted explore angles.
-   - `messages`: Persistent chat thread including proactive cron messages, Approval Cards, Lesson Cards, and error notices.
+The layers are thin and each one owns exactly one job.
 
-2. **Agent Core (`lib/agent.ts`)**
-   - `runAgent(goal, jobName)` assembles context (`settings`, last 10 `lessons`, top 5 + bottom 3 `angle_scores`, recent `signals`, recent `patterns`).
-   - Runs up to 12 LLM tool-use steps, enforcing `run.status`, `kill_switch`, daily token budget, and autonomy rules before every tool execution.
-   - Posts the `finish(summary)` output to `messages`.
+### 1. Persistence (`supabase/schema.sql`, `lib/store/`, `lib/db.ts`)
 
-3. **LLM Layer (`lib/llm/`)**
-   - Provider-neutral: `types.ts` (messages, tool calls, turns), `catalog.ts` (model registry with capability flags), `config.ts` (resolves provider + agent/JSON/vision models from `settings.model_config` → env vars → auto-detected defaults).
-   - Adapters: `providers/nvidia.ts` (OpenAI-compatible NIM API), `providers/anthropic.ts` (Messages API), `providers/openai-compatible.ts` (any OpenAI-compatible endpoint).
-   - `index.ts` exposes `callAgentModel()`, `generateStrictJson()` (1 retry on parse failure) and `analyzeImage()` (vision review), with optional fallback models on provider errors.
+*   **Two backends, one interface.** `lib/store/` exposes `getStore()`, which
+    returns either the Supabase store or the local JSON store
+    (`data/roam-db.json`). Supabase is preferred; the local file is the
+    fallback so the app still runs with no database. `getStoreInfo()` reports
+    which one is live and the UI shows it.
+*   **Product domain.** `campaigns` (one product) &rarr; `assets` (uploaded
+    photos/footage and rendered ad images) &rarr; `creatives` (one ad for one
+    platform, with its hook, caption, hashtags, script and rendered asset)
+    &rarr; `creative_metrics` (measured `24h` / `72h` / `7d` windows).
+*   **Control plane.** `settings` holds the brand profile, caps, the global
+    kill switch, `model_config` (provider + model routing) and
+    `publishing_config`.
+*   **Publishing.** `platform_connections` stores one encrypted OAuth
+    connection per platform (`instagram | tiktok | youtube`), `publishing_apps`
+    stores the OAuth client credentials, and `scheduled_posts` is Roam's own
+    scheduler.
+*   **Operational.** `runs`, `run_steps` and `tool_results` record what the
+    agent did, so a run can be inspected after the fact.
+*   `lib/db.ts` is the only place that touches the store. Nothing else builds
+    queries.
 
-4. **Autonomous Jobs (`inngest/jobs.ts` & `app/api/inngest/route.ts`)**
-   - `scoutJob`: `0 */6 * * *` (and `roam/scout.trigger`)
-   - `strategistJob`: `0 9 * * *` (and `roam/strategist.trigger`)
-   - `publisherJob`: `*/10 * * * *` (and `roam/publisher.trigger`)
-   - `analystJob`: `0 */3 * * *` (and `roam/analyst.trigger`) — emits `roam/analyst.completed`
-   - `reflectorJob`: triggered by `roam/analyst.completed` (and `roam/reflector.trigger`)
+### 2. The agent pipeline (`app/api/canvas/pipeline/route.ts`)
 
-5. **API Surface (`app/api/`)**
-   - `GET /api/state` — Hydrates chat UI, runs, experiments, signals, patterns, lessons, angle scores, and metrics.
-   - `POST /api/chat` — Handles natural commands (`run scout now`, `pause`, `stop`, `focus on ...`) and general Q&A (`why did you pick this`).
-   - `GET / POST /api/runs/[id]/control` — Inspect `run_steps` or pause/resume/stop a run.
-   - `PATCH /api/experiments/[id]` — Approve, reject, restore (Undo), or edit an experiment draft.
-   - `PATCH /api/settings` — Update niche, caps, autonomy level, model routing (`model_config`), or toggle the global kill switch.
-   - `GET /api/models` — Model catalog, effective provider/model configuration, and per-provider credential status (no key material).
-   - `POST /api/demo/fast-forward` — Seeds niche + experiment if missing, writes `mocked` 24h metrics, runs `reflector`, and triggers `strategist`.
-   - `GET / POST / PUT /api/inngest` — Inngest webhook handler.
+A single server-sent-event stream that runs the whole job and narrates it:
+
+1. **Read the brief** — creates the `campaign` from the instruction.
+2. **Look at the media** — `analyzeAsset()` sends the uploaded image (or
+    extracted video frames) to the vision model and returns what it can see
+    plus the angles worth testing.
+3. **Write the ads** — `generateCreatives()` writes platform-native hooks,
+    captions, hashtags, scripts and YouTube titles, and persists one
+    `creatives` row per platform and variant.
+4. **Render the ad image** — `renderCreativeAd()` composites the product photo
+    with the hook, CTA and branding using `sharp`, stores the PNG as an
+    `assets` row and points the creative at it.
+5. **Publish** — stays `pending` until the user approves. That is the only
+    place the agent waits for a human.
+
+The stream emits `message`, `block`, `step`, `campaign` and `done` events
+(`lib/canvas/types.ts`), so the UI can show the work as it happens instead of
+after it finishes.
+
+### 3. Creative engine (`lib/creative/`)
+
+*   `engine.ts` — `analyzeAsset()` (vision) and `generateCreatives()` (copy).
+*   `render.ts` — `renderAdImage()` and `renderCreativeAd()`, the shared
+    render path used by the canvas, the render API and the background jobs.
+    Formats: story `1080x1920`, feed `1080x1080`, landscape `1280x720`.
+*   `publisher.ts` — `publishCreative()` publishes the rendered ad asset for
+    photos and the original footage for video, with UTM-tagged links;
+    `publishDueScheduledPosts()` is what the cron job calls.
+*   `agent.ts` — `generateNextVariant()`: the learning loop. It reads the
+    measured numbers, finds the weak spot and writes a new variant, which
+    arrives as a draft and waits for the same one approval.
+
+### 4. LLM layer (`lib/llm/`)
+
+*   Provider-neutral: `types.ts` (messages), `catalog.ts` (model registry with
+    capability flags), `config.ts` (resolves provider and the copy / JSON /
+    vision models from `settings.model_config` &rarr; env vars &rarr; defaults).
+*   Adapters: `providers/nvidia.ts` (OpenAI-compatible NIM API),
+    `providers/anthropic.ts` (Messages API),
+    `providers/openai-compatible.ts` (any OpenAI-compatible endpoint).
+*   `index.ts` exposes `generateStrictJson()` (retries once on an empty or
+    unparseable body, with thinking disabled and a larger token budget) and
+    `analyzeImage()` (vision review), with optional fallback models on
+    provider errors.
+
+### 5. Publishing backend (`lib/publishing/`)
+
+Self-hosted OAuth and posting for Instagram Graph, TikTok Content Posting and
+the YouTube Data API. Tokens are AES-256-GCM encrypted with `ROAM_TOKEN_SECRET`
+before insert and are never exposed to the client.
+
+### 6. Autonomous jobs (`inngest/jobs.ts`, `app/api/inngest/route.ts`)
+
+*   `publisherJob` — `*/10 * * * *`: publishes creatives whose schedule is due.
+*   `analystJob` — `0 */3 * * *`: pulls live numbers for published creatives
+    that have aged into a new window and stores them.
+*   `variantJob` — `30 9 * * *`: writes the next variant from measured
+    performance.
+
+Every job checks `settings.kill_switch` before doing anything.
+
+### 7. API surface (`app/api/`)
+
+*   `POST /api/canvas/pipeline` — the SSE agent run.
+*   `POST /api/assets/upload`, `GET /api/assets/file/[id]` — upload and serve
+    media (R2, Supabase Storage or local disk).
+*   `GET/POST /api/campaigns`, `GET /api/campaigns/[id]` — the product domain.
+*   `GET/POST /api/creatives`, `PATCH/GET /api/creatives/[id]` — edit, approve
+    and inspect ads.
+*   `POST /api/creatives/[id]/render` — re-render in another format.
+*   `POST /api/creatives/[id]/publish` — publish one approved ad.
+*   `POST /api/creatives/[id]/analytics` — pull live numbers.
+*   `GET /api/platforms` — connection status and per-platform setup steps.
+*   `GET /api/dashboard` — real aggregates for the Results view.
+*   `GET /api/state` — settings, store info and daily token spend.
+*   `PATCH /api/settings` — caps, model routing, publishing config, kill switch.
+*   `GET /api/models` — model catalog and credential status (no key material).
+*   `GET/POST/PUT /api/inngest` — Inngest webhook handler.
+*   `GET /documentation/platform-setup` — the platform setup guide, in-app.
+
+### 8. UI (`components/roam/`)
+
+*   `roam-app.tsx` — the shell: two views (`Agent`, `Results`), a settings
+    dialog and the kill switch. No sidebar, no chat thread, no run log.
+*   `agent-canvas.tsx` — drop a photo, watch the agent work, edit the copy
+    inline, approve the whole batch in one click.
+*   `dashboard.tsx` — the Results view: live posts, views, engagement and the
+    per-platform breakdown.
+*   `model-settings.tsx`, `platform-settings.tsx` — the two settings panels.

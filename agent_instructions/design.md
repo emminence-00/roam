@@ -15,11 +15,11 @@ Principles
 
 One loud moment per screen. Everything around it is calm.
 Hard shadow means pressable. No blurred drop shadows anywhere.
-Evidence is always visible. Every insight carries a measured, inferred, unknown or mocked label.
+Evidence is always visible. Every number comes from the platform API, and anything derived is labeled.
 Speed is design. Budgets in section 9 are requirements, not goals.
-Chat is the product. Agent activity lives in the thread, not in a dashboard.
+The canvas is the product. Agent activity lives in the canvas, not in a dashboard of panels.
 
-Voice: short, plain verbs, sentence case, honest about uncertainty. "Roam found 5 signals" not "Leveraging AI-powered insights".
+Voice: short, plain verbs, sentence case, honest about uncertainty. "Roam wrote 4 ads" not "Leveraging AI-powered insights".
 
 2. Logo
 
@@ -309,14 +309,13 @@ components.json: "cssVariables": true, "baseColor": "neutral" (our tokens overri
 Component mapping
 
 Need	Use
-Chat composer	Textarea + Button, auto-grow, / commands via Command
-Tool-call row ("Searched Reddit · 12 results · 1.4s")	Collapsible, mono text, collapsed by default
-Approval card	Card with shadow-pixel, three buttons
-Run controls (pause, resume, stop)	Button group in the top bar
-Evidence label	Badge + Tooltip (see below)
-Command palette	Command inside Dialog, opens on ⌘K
-App navigation	Sidebar (collapsible to icons); Sheet on mobile
-Campaign list	Table, rows are keyboard-navigable
+Composer	Textarea + Button, auto-grow
+Step trail	Stacked rows: status mark, label, one line of detail
+Creative card	Card with the rendered ad image, editable hook and caption, and the action row
+Approval gate	One loud primary button ("Approve & publish all")
+Status label	Badge + Tooltip (see below)
+App navigation	Two tabs in the header: Agent, Results
+Settings	Dialog with tabs: Models, Platforms
 Metrics	shadcn chart (Recharts) using chart-1..5
 Toasts	Sonner, with an Undo action
 Loading	Skeleton after 300ms, .roam-cursor for agent work
@@ -350,32 +349,27 @@ const buttonVariants = cva(
     defaultVariants: { variant: "default", size: "default" },
   }
 );
-Evidence badge
+Status badge
 tsx
 const kinds = {
-  measured: "text-measured border-measured/40 bg-measured/10",
-  inferred: "text-inferred border-inferred/40 bg-inferred/10",
-  unknown:  "text-unknown border-unknown/40 bg-unknown/10",
-  mocked:   "text-muted-foreground border-dashed border-border bg-transparent",
+  draft:     "text-muted-foreground border-border bg-transparent",
+  approved:  "text-primary border-primary/40 bg-primary/10",
+  published: "text-measured border-measured/40 bg-measured/10",
+  failed:    "text-destructive border-destructive/40 bg-destructive/10",
 } as const;
 
 const meaning = {
-  measured: "From a real tool result or metric.",
-  inferred: "Reasoned from sources, not directly measured.",
-  unknown:  "No evidence yet.",
-  mocked:   "Demo data, not real.",
+  draft:     "Waiting for your approval.",
+  approved:  "Approved, ready to publish.",
+  published: "Live on the platform.",
+  failed:    "The platform rejected it.",
 } as const;
 
-export function EvidenceBadge({ kind }: { kind: keyof typeof kinds }) {
+export function StatusBadge({ kind }: { kind: keyof typeof kinds }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Badge variant="outline" className={cn("gap-1.5 rounded-sm font-mono text-xs font-normal", kinds[kind])}>
-          <span aria-hidden className={cn(
-            "size-2 border border-current",
-            kind === "measured" && "bg-current",
-            kind === "inferred" && "bg-[linear-gradient(90deg,currentColor_50%,transparent_50%)]",
-          )} />
           {kind}
         </Badge>
       </TooltipTrigger>
@@ -384,81 +378,97 @@ export function EvidenceBadge({ kind }: { kind: keyof typeof kinds }) {
   );
 }
 
-The glyph shape (solid, half, hollow) and the label text mean evidence is never conveyed by color alone.
+The label text means status is never conveyed by color alone.
 
 8. Layout and patterns
 Marketing site
 ┌──────────────────────────────────────────────────────────┐
-│ [logo]            How it works   Evidence   [Start roaming]│  56px, sticky, border-b
+│ [logo]            How it works   Results   [Start roaming]│  56px, sticky, border-b
 ├──────────────────────────────────────────────────────────┤
-│  Growth, without                ┌───────────────────────┐ │
-│  the guesswork._                │ run log (mono card,   │ │  HERO
-│  Roam finds demand, tests...    │ shadow-pixel-lg,      │ │  one loud moment:
-│  [Start roaming] [Watch a run]  │ evidence badges)      │ │  headline + live log
-│                                 └───────────────────────┘ │
+│  Ads, without                     ┌───────────────────────┐ │
+│  the guesswork._                  │ agent card (mono,     │ │  HERO
+│  Roam turns a product photo...    │ shadow-pixel-lg)      │ │  one loud moment:
+│  [Start roaming] [See it work]    │                       │ │  headline + agent card
+│                                   └───────────────────────┘ │
 ├──────────────────────────────────────────────────────────┤
-│  The loop: 1 Sense → 2 Decide → 3 Ship → 4 Learn          │  numbered: it is a sequence
+│  The loop: 1 Look → 2 Write → 3 Render → 4 Publish → 5 Learn│  numbered: it is a sequence
 ├──────────────────────────────────────────────────────────┤
-│  Honest evidence: three real example insights + badges    │
+│  Real output: a rendered ad, not a mock                     │
 ├──────────────────────────────────────────────────────────┤
 │  What makes it different: 5 grouped cards, not 11         │
 ├──────────────────────────────────────────────────────────┤
-│  You stay in control: approval card, pause/stop, logs     │
+│  You stay in control: one approval, daily cap, kill switch │
 ├──────────────────────────────────────────────────────────┤
 │  Final CTA                      footer: compass icon + _  │
 └──────────────────────────────────────────────────────────┘
-Hero copy (from the deck): "Growth, without the guesswork." Subline: "Roam discovers demand, tests creative on Instagram and TikTok, and changes its next move based on what actually happened."
-Primary CTA "Start roaming", secondary "Watch a run" (outline).
-Grouping the 11 differentiators into 5 cards: Finds demand (discovery, outside-category tests) · Learns from outcomes (outcome learning, memory loop) · Creates differently (pattern-level creativity, human-style exploration) · Honest about evidence · You're in control (approval, pause, logs, chat-first, Instagram and TikTok focus, extensible tools).
-The hero log card shows a short typed run, for example scout  14 signals from r/smallbusiness  [measured] / decide  test "price anchoring" mechanic  [inferred] / learn  last hook lost 40% hold rate  [measured].
+Hero copy (from the deck): "Ads, without the guesswork._" Subline: "Roam turns a photo of your product into ads for Instagram, TikTok and YouTube, publishes them once you say yes, and writes the next one based on what actually happened."
+Primary CTA "Start roaming", secondary "See it work" (outline).
+Grouping the differentiators into 5 cards: Reads your product (vision on the actual media) · Writes platform-native ads (hooks, captions, scripts) · Renders real ad images (your photo, composited) · Learns from outcomes (measured, not guessed) · You're in control (one approval, daily cap, kill switch).
+The hero card shows a short agent run, for example read the brief / look at the media: "a dark gray cylinder with a gold ring" / write the ads: 4 creatives across 2 platforms / render: 4 ad images ready to review.
 App shell
-┌────────────┬───────────────────────────────────┬──────────────┐
-│ [compass]  │ ● Running · Run 14    [Pause][Stop]│  Activity    │
-│ New run    ├───────────────────────────────────┤  (Sheet,     │
-│ Campaigns  │                                   │   toggle with│
-│  · Run 14  │   roam: Found 5 signals           │   ⌘.  )      │
-│  · Run 13  │   [Signal cards + badges]         │              │
-│ Integr.    │   ▸ Searched Reddit · 12 · 1.4s   │  tool calls  │
-│ Memory     │   ┌ Draft ─────────────────────┐  │  log lines   │
-│ Settings   │   │ hook, caption   [measured] │  │  budget used │
-│            │   │ [Approve] [Edit] [Reject]  │  │              │
-│ [theme]    │   └────────────────────────────┘  │              │
-│            ├───────────────────────────────────┤              │
-│            │ Ask Roam, or type /      [Send ⏎]  │              │
-└────────────┴───────────────────────────────────┴──────────────┘
- 260px           chat column max 720px, centered      320px
-Pause and Stop stay visible in the top bar whenever a run is active. They are never inside a menu.
-Agent messages: compass icon + "roam", then text, then inline cards. Tool calls are collapsed single lines.
-Lesson card: after each measured run, Roam posts "What changed because of last run" with before/after and an evidence badge. This is the proof of the memory loop and should be visually distinct (violet left border).
-Mobile: sidebar becomes a Sheet, activity panel becomes a bottom Sheet, composer is pinned to the bottom, touch targets are at least 44px.
+┌────────────────────────────────────────────────────────────┐
+│ [roam]  [ Agent | Results ]        model · kill · settings │
+├────────────────────────────────────────────────────────────┤
+│                                                            │
+│   Drop a product photo here, or say what you are selling.  │
+│                                                            │
+│   ✓ Read the brief        AeroPress Go travel coffee press │
+│   ✓ Look at the media     A stylized vector illustration... │
+│   ✓ Write the ads         4 creatives across 2 platforms    │
+│   ✓ Render the ad image   4 ad images ready to review       │
+│   ○ Publish               Waiting for your approval        │
+│                                                            │
+│   ┌ Instagram · draft · v1 ────────────────────────────┐   │
+│   │ [rendered ad image]  hook (editable)              │   │
+│   │                     caption (editable)             │   │
+│   │                     #hashtags                     │   │
+│   │                     Why: ...                       │   │
+│   │ [Approve] [9:16] [1:1] [PNG] [Publish]            │   │
+│   └────────────────────────────────────────────────────┘   │
+│                                                            │
+│   4 ads ready. Review them, then publish in one go.       │
+│   [ Approve & publish all ]                                │
+│                                                            │
+│   Anything else about BrewCraft?              [ Run agent ]│
+└────────────────────────────────────────────────────────────┘
+  There is no sidebar and no chat thread. The header carries the only
+  navigation: Agent, Results, the active model, the kill switch and settings.
+The step trail is the agent's narration. Each step is one line: a status mark,
+a short label, and one sentence of detail. It grows downward as the agent
+works, exactly in the order the work happens.
+The agent's card for a product is the visual center of the canvas: what it
+saw, what it wrote, and the rendered ad image, in that order.
+The approval gate is a single action, not a list of decisions. "Approve &
+publish all" is the loudest button on the screen when drafts are ready.
+Mobile: the canvas stacks, the step trail stays above the composer, and the
+approval action stays pinned to the bottom. Touch targets are at least 44px.
 States
 State	Pattern
-Empty	Pixel-font title "No runs yet" + one line + one primary button ("Tell Roam your niche")
-Working	Step label + .roam-cursor, e.g. "Scouting Reddit_"
-Paused	Amber-free banner: muted surface, "Paused. Roam won't act until you resume." + Resume button
-Awaiting approval	Card pinned above the composer, count in the sidebar
+Empty	Pixel-font title "Drop a product photo" + one line of guidance + the drop zone
+Working	Step label + .roam-cursor, e.g. "Reading the product shot_"
+Paused	Not used. The agent runs one job at a time and stops at the approval gate.
+Awaiting approval	The gate row appears in the step trail, and the approval button turns loud
 Error	What happened, what Roam did about it, a Retry button. No apologies.
 
-Microcopy: "Approve and schedule", "Pause run", "Stop run", "Undo". Same verb everywhere an action appears; the toast after "Approve and schedule" says "Scheduled".
+Microcopy: "Approve & publish all", "Render 9:16", "Download PNG", "New product". Same verb everywhere an action appears; the toast after a publish says "Published 4 ads".
 
 9. Snappy UX rules
 
 Budgets
 
 UI response to any click or keypress: under 100ms. Use optimistic updates for approve, reject, pause and resume, and roll back with a toast on failure.
-First streamed token or first step chip within 1s of sending. Show the step ("Scouting Reddit…") before the model finishes thinking.
+First streamed token or first step chip within 1s of sending. Show the step ("Reading the product shot…") before the model finishes thinking.
 Skeletons only after 300ms. No full-page spinners. Agent work uses the _ cursor.
-Route changes feel instant: prefetch links, keep the sidebar mounted, preserve scroll and composer draft.
+Route changes feel instant: prefetch links, keep the Results view mounted, preserve scroll and the composer draft.
 Marketing page: first-load JS under 180 KB gzipped, no layout shift (fonts via next/font), logo as inline or img SVG.
 
 Keyboard
 
 Keys	Action
-⌘K	command palette (run campaign, pause, switch campaign, toggle theme)
-/	focus composer; typing / there opens commands (/run, /pause, /why)
-⌘⏎	send
-A / E / R	approve / edit / reject when an approval card is focused
-⌘.	toggle activity panel
+⌘K	command palette (new product, switch view, toggle theme)
+/	focus the composer
+⌘⏎	run the agent
+A	approve the focused ad
 Esc	close any overlay
 
 Behaviors

@@ -2,8 +2,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabase } from "@/lib/supabase";
 import type { QueryOptions, StoreBackend } from "./types";
 
-type Row = Record<string, unknown>;
-
 function buildQuery(client: SupabaseClient, table: string, options: QueryOptions) {
   let query = client.from(table).select("*");
   for (const [column, value] of Object.entries(options.eq ?? {})) {

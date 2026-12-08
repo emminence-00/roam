@@ -65,110 +65,7 @@ create table if not exists tool_results (
   created_at timestamptz not null default now()
 );
 
--- 5. Demand signals discovered by scout
-create table if not exists signals (
-  id uuid primary key default gen_random_uuid(),
-  text text not null,
-  type text not null check (type in ('question', 'unmet_need', 'overlooked')),
-  label text not null check (label in ('measured', 'inferred', 'unknown')),
-  source_ids uuid[] not null default '{}',
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_signals_created_at on signals (created_at desc);
-
--- 6. Viral creative patterns decomposed from trends
-create table if not exists patterns (
-  id uuid primary key default gen_random_uuid(),
-  niche text not null,
-  emotion text not null,
-  mechanic text not null,
-  format text not null,
-  why_it_works text not null,
-  source_ids uuid[] not null default '{}',
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_patterns_created_at on patterns (created_at desc);
-
--- 7. Growth experiments (drafts -> approval -> scheduled -> published -> measured)
-create table if not exists experiments (
-  id uuid primary key default gen_random_uuid(),
-  signal_id uuid references signals(id) on delete set null,
-  pattern_id uuid references patterns(id) on delete set null,
-  variant text not null check (variant in ('exploit', 'explore_random', 'outside_category')),
-  angle_key text,
-  hypothesis text not null,
-  draft_json jsonb not null default '{}'::jsonb,
-  utm_url text,
-  utm_clicks integer not null default 0,
-  manual_sales integer not null default 0,
-  status text not null default 'draft' check (
-    status in ('draft', 'awaiting_approval', 'approved', 'scheduled', 'published', 'measured', 'rejected')
-  ),
-  upload_job_id text,
-  scheduled_for timestamptz,
-  published_at timestamptz,
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_experiments_status on experiments (status, scheduled_for asc);
-create index if not exists idx_experiments_created_at on experiments (created_at desc);
-
--- 8. Experiment performance metrics
-create table if not exists metrics (
-  id uuid primary key default gen_random_uuid(),
-  experiment_id uuid not null references experiments(id) on delete cascade,
-  "window" text not null check ("window" in ('24h', '72h', '7d')),
-  data_json jsonb not null default '{}'::jsonb,
-  source text not null check (source in ('platform', 'upload_post', 'manual', 'mocked')),
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_metrics_experiment_id on metrics (experiment_id, created_at desc);
-
--- 9. Memory lessons written by reflector
-create table if not exists lessons (
-  id uuid primary key default gen_random_uuid(),
-  experiment_id uuid references experiments(id) on delete set null,
-  what_happened text not null,
-  why text not null,
-  change_next text not null,
-  label text not null check (label in ('measured', 'inferred', 'unknown')),
-  source_ids uuid[] not null default '{}',
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_lessons_created_at on lessons (created_at desc);
-
--- 10. Multi-armed bandit / angle score tracking
-create table if not exists angle_scores (
-  angle_key text primary key,
-  wins integer not null default 0,
-  losses integer not null default 0,
-  promoted boolean not null default false,
-  updated_at timestamptz not null default now()
-);
-
--- 11. Chat thread messages (user, assistant, and proactive cron posts)
-create table if not exists messages (
-  id uuid primary key default gen_random_uuid(),
-  run_id uuid references runs(id) on delete set null,
-  role text not null check (role in ('user', 'assistant', 'system')),
-  content text not null,
-  card_type text,
-  card_data jsonb,
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_messages_created_at on messages (created_at asc);
-
--- Ensure at least one default settings row exists
-insert into settings (niche)
-select 'indie coffee gear & home espresso rituals'
-where not exists (select 1 from settings);
-
--- 12. Campaigns, assets, creatives and their metrics
+-- 5. Campaigns, assets, creatives and their metrics
 create table if not exists campaigns (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -284,3 +181,17 @@ create table if not exists scheduled_posts (
 );
 
 create index if not exists idx_scheduled_posts_due on scheduled_posts (status, scheduled_for asc);
+
+-- 15. OAuth app credentials entered in Settings → Platforms (optional).
+-- When a row exists it takes precedence over the env vars. Secrets are
+-- AES-256-GCM encrypted by the app before insert.
+create table if not exists publishing_apps (
+  id uuid primary key default gen_random_uuid(),
+  platform text not null unique check (platform in ('instagram', 'tiktok', 'youtube')),
+  client_id text not null,
+  client_secret text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_publishing_apps_platform on publishing_apps (platform);

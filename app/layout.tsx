@@ -21,9 +21,9 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Roam — Autonomous AI Growth Agent",
+  title: "Roam — Your AI Ad Agent",
   description:
-    "Chat-first autonomous AI growth agent for Instagram and TikTok.",
+    "Turn a photo of your product into ads for Instagram, TikTok and YouTube. Roam writes them, renders them and publishes them once you say yes.",
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "48x48" },

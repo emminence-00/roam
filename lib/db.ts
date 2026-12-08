@@ -1,21 +1,13 @@
 import { getStore } from "@/lib/store";
 import type {
   AccountSnapshot,
-  AngleScore,
   Asset,
   Campaign,
-  ChatMessage,
   Creative,
   CreativePayload,
-  EvidenceLabel,
-  Experiment,
-  ExperimentStatus,
-  Lesson,
-  Metric,
   MetricData,
   MetricSource,
   MetricWindow,
-  Pattern,
   PlatformConnection,
   PublishingApp,
   PublishingConfig,
@@ -24,8 +16,6 @@ import type {
   RunStep,
   ScheduledPost,
   Settings,
-  Signal,
-  SignalType,
   SocialPlatform,
   ToolResult,
 } from "@/lib/types";
@@ -149,6 +139,14 @@ export async function listRunSteps(runId: string): Promise<RunStep[]> {
   });
 }
 
+export async function setRunStatus(runId: string, status: RunStatus): Promise<Run> {
+  const patch: Partial<Run> = { status };
+  if (status === "stopped" || status === "done" || status === "failed") {
+    patch.finished_at = now();
+  }
+  return updateRun(runId, patch);
+}
+
 /* -------------------------------------------------------------- tool results */
 
 export async function saveToolResult(
@@ -164,122 +162,7 @@ export async function saveToolResult(
   });
 }
 
-/* ------------------------------------------------------------------- signals */
-
-export async function saveSignal(input: {
-  text: string;
-  type: SignalType;
-  label: EvidenceLabel;
-  source_ids: string[];
-}): Promise<Signal> {
-  const store = await getStore();
-  return store.insert<Signal>("signals", {
-    id: crypto.randomUUID(),
-    ...input,
-    created_at: now(),
-  });
-}
-
-export async function listRecentSignals(limit = 10): Promise<Signal[]> {
-  const store = await getStore();
-  return store.list<Signal>("signals", {
-    order: [{ column: "created_at", ascending: false }],
-    limit,
-  });
-}
-
-/* ------------------------------------------------------------------ patterns */
-
-export async function savePattern(input: {
-  niche: string;
-  emotion: string;
-  mechanic: string;
-  format: string;
-  why_it_works: string;
-  source_ids: string[];
-}): Promise<Pattern> {
-  const store = await getStore();
-  return store.insert<Pattern>("patterns", {
-    id: crypto.randomUUID(),
-    ...input,
-    created_at: now(),
-  });
-}
-
-export async function listRecentPatterns(limit = 10): Promise<Pattern[]> {
-  const store = await getStore();
-  return store.list<Pattern>("patterns", {
-    order: [{ column: "created_at", ascending: false }],
-    limit,
-  });
-}
-
-/* --------------------------------------------------------------- experiments */
-
-export async function saveExperiment(
-  input: Omit<Experiment, "id" | "created_at" | "utm_clicks" | "manual_sales" | "published_at"> & {
-    utm_clicks?: number;
-    manual_sales?: number;
-    published_at?: string | null;
-  }
-): Promise<Experiment> {
-  const store = await getStore();
-  return store.insert<Experiment>("experiments", {
-    id: crypto.randomUUID(),
-    utm_clicks: 0,
-    manual_sales: 0,
-    published_at: null,
-    ...input,
-    created_at: now(),
-  });
-}
-
-export async function updateExperiment(
-  id: string,
-  patch: Partial<Experiment>
-): Promise<Experiment> {
-  const store = await getStore();
-  return store.update<Experiment>("experiments", id, patch);
-}
-
-export async function listExperiments(status?: ExperimentStatus): Promise<Experiment[]> {
-  const store = await getStore();
-  return store.list<Experiment>("experiments", {
-    ...(status ? { eq: { status } } : {}),
-    order: [{ column: "created_at", ascending: false }],
-    limit: 50,
-  });
-}
-
-export async function getExperiment(id: string): Promise<Experiment | null> {
-  const store = await getStore();
-  return store.findOne<Experiment>("experiments", { eq: { id } });
-}
-
 /* ------------------------------------------------------------------- metrics */
-
-export async function saveMetric(input: {
-  experiment_id: string;
-  window: MetricWindow;
-  data_json: MetricData;
-  source: MetricSource;
-}): Promise<Metric> {
-  const store = await getStore();
-  return store.insert<Metric>("metrics", {
-    id: crypto.randomUUID(),
-    ...input,
-    created_at: now(),
-  });
-}
-
-export async function listMetrics(experimentId?: string): Promise<Metric[]> {
-  const store = await getStore();
-  return store.list<Metric>("metrics", {
-    ...(experimentId ? { eq: { experiment_id: experimentId } } : {}),
-    order: [{ column: "created_at", ascending: false }],
-    limit: 50,
-  });
-}
 
 export async function saveAccountSnapshot(
   snapshot: AccountSnapshot
@@ -345,135 +228,6 @@ export async function listCreativeMetrics(
     order: [{ column: "created_at", ascending: false }],
     limit: 200,
   });
-}
-
-/* ------------------------------------------------------------------- lessons */
-
-export async function saveLesson(input: {
-  experiment_id: string | null;
-  what_happened: string;
-  why: string;
-  change_next: string;
-  label: EvidenceLabel;
-  source_ids: string[];
-}): Promise<Lesson> {
-  const store = await getStore();
-  return store.insert<Lesson>("lessons", {
-    id: crypto.randomUUID(),
-    ...input,
-    created_at: now(),
-  });
-}
-
-export async function listRecentLessons(limit = 10): Promise<Lesson[]> {
-  const store = await getStore();
-  return store.list<Lesson>("lessons", {
-    order: [{ column: "created_at", ascending: false }],
-    limit,
-  });
-}
-
-/* -------------------------------------------------------------- angle scores */
-
-export async function getTopAndBottomAngles(): Promise<{
-  top: AngleScore[];
-  bottom: AngleScore[];
-}> {
-  const store = await getStore();
-  const rows = await store.list<AngleScore>("angle_scores", {});
-  const sorted = [...rows].sort((a, b) => {
-    const scoreA = a.wins - a.losses;
-    const scoreB = b.wins - b.losses;
-    return scoreB - scoreA;
-  });
-  return {
-    top: sorted.slice(0, 5),
-    bottom: sorted.slice(-3).reverse(),
-  };
-}
-
-/** Sets an angle score outright (used to seed known-good angles). */
-export async function setAngleScore(
-  angleKey: string,
-  wins: number,
-  losses: number,
-  promoted = false
-): Promise<AngleScore> {
-  const store = await getStore();
-  return store.upsert<AngleScore>(
-    "angle_scores",
-    {
-      angle_key: angleKey,
-      wins,
-      losses,
-      promoted,
-      updated_at: now(),
-    },
-    "angle_key"
-  );
-}
-
-export async function upsertAngleScore(
-  angleKey: string,
-  won: boolean,
-  promote = false
-): Promise<AngleScore> {
-  const store = await getStore();
-  const existing = await store.findOne<AngleScore>("angle_scores", {
-    eq: { angle_key: angleKey },
-  });
-  const nextWins = (existing?.wins ?? 0) + (won ? 1 : 0);
-  const nextLosses = (existing?.losses ?? 0) + (won ? 0 : 1);
-  const nextPromoted = Boolean(existing?.promoted) || promote;
-
-  return store.upsert<AngleScore>(
-    "angle_scores",
-    {
-      angle_key: angleKey,
-      wins: nextWins,
-      losses: nextLosses,
-      promoted: nextPromoted,
-      updated_at: now(),
-    },
-    "angle_key"
-  );
-}
-
-/* ------------------------------------------------------------------ messages */
-
-export async function postChatMessage(input: {
-  run_id?: string | null;
-  role: "user" | "assistant" | "system";
-  content: string;
-  card_type?: ChatMessage["card_type"];
-  card_data?: Record<string, unknown> | null;
-}): Promise<ChatMessage> {
-  const store = await getStore();
-  return store.insert<ChatMessage>("messages", {
-    id: crypto.randomUUID(),
-    run_id: input.run_id ?? null,
-    role: input.role,
-    content: input.content,
-    card_type: input.card_type ?? null,
-    card_data: input.card_data ?? null,
-    created_at: now(),
-  });
-}
-
-export async function listChatMessages(limit = 100): Promise<ChatMessage[]> {
-  const store = await getStore();
-  return store.list<ChatMessage>("messages", {
-    order: [{ column: "created_at", ascending: true }],
-    limit,
-  });
-}
-
-export async function setRunStatus(runId: string, status: RunStatus): Promise<Run> {
-  const patch: Partial<Run> = { status };
-  if (status === "stopped" || status === "done" || status === "failed") {
-    patch.finished_at = now();
-  }
-  return updateRun(runId, patch);
 }
 
 /* ----------------------------------------------------------------- campaigns */

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createAsset, getAsset } from "@/lib/db";
+import { createAsset } from "@/lib/db";
 import {
   ACCEPTED_IMAGE_TYPES,
   ACCEPTED_VIDEO_TYPES,

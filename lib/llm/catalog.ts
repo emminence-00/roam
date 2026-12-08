@@ -45,6 +45,9 @@ export const MODEL_CATALOG: ModelDescriptor[] = [
     capabilities: { tools: true, json: true, vision: false, reasoning: false },
     contextWindow: null,
     defaultMaxTokens: 4096,
+    // Reasoning tokens count against max_tokens. Left on, a long creative
+    // brief burns the whole budget and the model returns an empty body.
+    extraBody: { chat_template_kwargs: { enable_thinking: false } },
   },
   {
     id: "nvidia/nemotron-3-nano-30b-a3b",

@@ -1,16 +1,4 @@
 export type RunStatus = "running" | "paused" | "stopped" | "done" | "failed";
-export type SignalType = "question" | "unmet_need" | "overlooked";
-export type EvidenceLabel = "measured" | "inferred" | "unknown";
-export type DisplayEvidenceLabel = EvidenceLabel | "mocked";
-export type ExperimentVariant = "exploit" | "explore_random" | "outside_category";
-export type ExperimentStatus =
-  | "draft"
-  | "awaiting_approval"
-  | "approved"
-  | "scheduled"
-  | "published"
-  | "measured"
-  | "rejected";
 export type MetricWindow = "24h" | "72h" | "7d";
 /** `platform` = pulled directly from Instagram/TikTok/YouTube by Roam's own backend. */
 export type MetricSource = "platform" | "upload_post" | "manual" | "mocked";
@@ -33,9 +21,9 @@ export type LlmProviderId = "nvidia" | "anthropic" | "openai-compatible";
  */
 export interface ModelConfig {
   provider: LlmProviderId;
-  /** Model that drives the 12-step tool-use agent loop. */
+  /** Model that writes ad copy and drives background work. */
   agent_model: string;
-  /** Model used for strict JSON calls (e.g. decompose_trend, creative review). */
+  /** Model used for strict JSON calls (creative briefs, vision reviews). */
   json_model: string;
   /** Vision model used to review creative assets. */
   vision_model: string;
@@ -203,39 +191,6 @@ export interface ToolResult {
   created_at: string;
 }
 
-export interface Signal {
-  id: string;
-  text: string;
-  type: SignalType;
-  label: EvidenceLabel;
-  source_ids: string[];
-  created_at: string;
-}
-
-export interface Pattern {
-  id: string;
-  niche: string;
-  emotion: string;
-  mechanic: string;
-  format: string;
-  why_it_works: string;
-  source_ids: string[];
-  created_at: string;
-}
-
-export interface DraftJson {
-  hook: string;
-  caption: string;
-  hashtags: string[];
-  image_prompt: string;
-  image_url?: string;
-  platforms: SocialPlatform[];
-  lesson_used?: string;
-  what_changed?: string;
-  /** Where the post actually landed, written by Roam's own publisher. */
-  publish_results?: PlatformPostResult[];
-}
-
 /** One post published to one platform. */
 export interface PlatformPostResult {
   platform: SocialPlatform;
@@ -301,24 +256,6 @@ export interface ScheduledPost {
   updated_at: string;
 }
 
-export interface Experiment {
-  id: string;
-  signal_id: string | null;
-  pattern_id: string | null;
-  variant: ExperimentVariant;
-  angle_key: string | null;
-  hypothesis: string;
-  draft_json: DraftJson;
-  utm_url: string | null;
-  utm_clicks: number;
-  manual_sales: number;
-  status: ExperimentStatus;
-  upload_job_id: string | null;
-  scheduled_for: string | null;
-  published_at: string | null;
-  created_at: string;
-}
-
 export interface MetricData {
   views: number;
   likes: number;
@@ -328,42 +265,4 @@ export interface MetricData {
   hold_rate: number;
   utm_clicks: number;
   manual_sales: number;
-}
-
-export interface Metric {
-  id: string;
-  experiment_id: string;
-  window: MetricWindow;
-  data_json: MetricData;
-  source: MetricSource;
-  created_at: string;
-}
-
-export interface Lesson {
-  id: string;
-  experiment_id: string | null;
-  what_happened: string;
-  why: string;
-  change_next: string;
-  label: EvidenceLabel;
-  source_ids: string[];
-  created_at: string;
-}
-
-export interface AngleScore {
-  angle_key: string;
-  wins: number;
-  losses: number;
-  promoted: boolean;
-  updated_at: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  run_id: string | null;
-  role: "user" | "assistant" | "system";
-  content: string;
-  card_type: "approval" | "lesson" | "signals" | "error" | null;
-  card_data: Record<string, unknown> | null;
-  created_at: string;
 }

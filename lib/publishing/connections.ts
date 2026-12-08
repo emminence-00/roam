@@ -5,7 +5,7 @@ import {
   updatePlatformConnection,
 } from "@/lib/db";
 import type { SocialPlatform } from "@/lib/types";
-import { getPlatformCredentials } from "./config";
+import { resolvePlatformCredentials } from "./config";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { jsonFetch, urlencoded } from "./http";
 
@@ -141,7 +141,7 @@ async function refreshInstagram(
 async function refreshTikTok(
   refreshToken: string
 ): Promise<RefreshedTokens> {
-  const credentials = getPlatformCredentials("tiktok");
+  const credentials = await resolvePlatformCredentials("tiktok");
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;
@@ -176,7 +176,7 @@ async function refreshTikTok(
 async function refreshYouTube(
   refreshToken: string
 ): Promise<RefreshedTokens> {
-  const credentials = getPlatformCredentials("youtube");
+  const credentials = await resolvePlatformCredentials("youtube");
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;

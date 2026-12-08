@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSettings, postChatMessage, setRunStatus, listRuns, updateSettings } from "@/lib/db";
+import { getSettings, listRuns, setRunStatus, updateSettings } from "@/lib/db";
 import { invalidateModelConfigCache } from "@/lib/llm";
 import type {
   LlmProviderId,
@@ -142,7 +142,9 @@ export async function PATCH(req: Request) {
       // of the save working and tell the user which migration to run.
       const message = err instanceof Error ? err.message : "Failed to update settings";
       if (!patch.model_config && !patch.publishing_config) throw err;
-      const { model_config: _ignoredModel, publishing_config: _ignoredPublishing, ...rest } = patch;
+      const rest = { ...patch };
+      delete rest.model_config;
+      delete rest.publishing_config;
       updated = await updateSettings(rest);
       warning = `Model/platform settings were not saved: ${message}. Run supabase/migrations/20261208000100_add_model_config.sql and supabase/migrations/20261208000200_add_campaigns.sql.`;
     }
@@ -150,24 +152,16 @@ export async function PATCH(req: Request) {
     if (patch.model_config) invalidateModelConfigCache();
 
     if (body.kill_switch === true) {
+      // Stop anything already in flight before the flag lands.
       const runs = await listRuns(10);
       await Promise.all(
         runs
           .filter((r) => r.status === "running" || r.status === "paused")
           .map((r) => setRunStatus(r.id, "stopped"))
       );
-      await postChatMessage({
-        role: "system",
-        content: "Global kill switch activated. All active runs stopped and autonomous jobs blocked.",
-      });
-    } else if (body.kill_switch === false) {
-      await postChatMessage({
-        role: "system",
-        content: "Global kill switch cleared. Scheduled jobs and manual runs can run again.",
-      });
     }
 
-    return NextResponse.json({ settings: updated });
+    return NextResponse.json({ settings: updated, warning });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to update settings" },

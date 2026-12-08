@@ -3,7 +3,6 @@ import type {
   LlmMessage,
   LlmRequest,
   LlmTurn,
-  ToolUseCall,
 } from "../types";
 
 let cachedClient: Anthropic | null = null;
@@ -59,38 +58,7 @@ export function toAnthropicMessages(
       continue;
     }
 
-    if (message.role === "assistant") {
-      const content: Anthropic.ContentBlockParam[] = [];
-      if (message.content) content.push({ type: "text", text: message.content });
-      for (const call of message.toolCalls ?? []) {
-        content.push({
-          type: "tool_use",
-          id: call.id,
-          name: call.name,
-          input: call.input,
-        });
-      }
-      out.push({ role: "assistant", content });
-      continue;
-    }
-
-    const block: Anthropic.ToolResultBlockParam = {
-      type: "tool_result",
-      tool_use_id: message.toolCallId ?? "",
-      content: message.content,
-    };
-
-    const last = out[out.length - 1];
-    if (
-      last?.role === "user" &&
-      Array.isArray(last.content) &&
-      last.content.length > 0 &&
-      last.content.every((b) => b.type === "tool_result")
-    ) {
-      (last.content as Anthropic.ToolResultBlockParam[]).push(block);
-    } else {
-      out.push({ role: "user", content: [block] });
-    }
+    out.push({ role: "assistant", content: message.content });
   }
 
   return out;
@@ -108,36 +76,19 @@ export async function anthropicComplete(
     max_tokens: request.maxTokens ?? 1800,
     system: request.system,
     messages: toAnthropicMessages(request.messages),
-    ...(request.tools?.length
-      ? {
-          tools: request.tools.map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            input_schema: tool.schema as unknown as Anthropic.Tool["input_schema"],
-          })),
-        }
-      : {}),
   });
 
   const textParts: string[] = [];
-  const toolCalls: ToolUseCall[] = [];
 
   for (const block of res.content) {
     if (block.type === "text") {
       textParts.push(block.text);
-    } else if (block.type === "tool_use") {
-      toolCalls.push({
-        id: block.id,
-        name: block.name,
-        input: (block.input ?? {}) as Record<string, unknown>,
-      });
     }
   }
 
   return {
-    stopReason: res.stop_reason === "tool_use" ? "tool_use" : "end_turn",
+    stopReason: res.stop_reason === "max_tokens" ? "max_tokens" : "end_turn",
     text: textParts.join("\n").trim(),
-    toolCalls,
     tokensUsed: (res.usage?.input_tokens ?? 0) + (res.usage?.output_tokens ?? 0),
     model,
     provider: "anthropic",

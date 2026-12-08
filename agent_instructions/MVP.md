@@ -1,41 +1,82 @@
-Build "Roam": an autonomous AI growth agent for Instagram and TikTok with a chat-first UI. It must run on its own via scheduled jobs, not only when the user clicks.
+Build "Roam": an AI ad agent that turns a product photo into real organic ads
+for Instagram, TikTok and YouTube, publishes them after one approval, and
+then keeps improving from the measured results. It must run on its own via
+scheduled jobs, not only when the user clicks.
 
-Stack: Next.js (App Router) + Tailwind, Supabase (Postgres), Anthropic API with tool use, Inngest for cron + durable multi-step jobs (if the platform has its own scheduled jobs, use those instead). Keep files small. Strict JSON for all structured LLM output, retry once on parse failure.
+The product surface is deliberately tiny: one canvas and one results view. No
+chat thread, no sidebar, no job switcher, no demo mode. The person supplies a
+product photo and a sentence of intent; the agent does everything else.
+
+Stack: Next.js (App Router) + Tailwind, Supabase (Postgres) with a local
+fallback, Cloudflare R2 for media, a multi-provider LLM layer (NVIDIA NIM by
+default) with vision, `sharp` for ad rendering, Inngest for cron + durable
+jobs. Keep files small. Strict JSON for all structured LLM output, retry once
+on an empty or unparseable body.
 
 1. DATABASE (Supabase)
-settings(niche, brand_profile, autonomy_level default 2, daily_post_cap, daily_token_budget)
-runs(id, job, goal, status[running|paused|stopped|done|failed], started_at)
-run_steps(id, run_id, tool, input, output, created_at)  -- this is the log
-tool_results(id, source, payload, created_at)  -- every external result gets an id
-signals(id, text, type[question|unmet_need|overlooked], label[measured|inferred|unknown], source_ids, created_at)
-patterns(id, niche, emotion, mechanic, format, why_it_works, source_ids)
-experiments(id, signal_id, pattern_id, variant[exploit|explore_random|outside_category], hypothesis, draft_json, utm_url, status[draft|awaiting_approval|approved|scheduled|published|measured|rejected], upload_job_id, scheduled_for)
-metrics(id, experiment_id, window[24h|72h|7d], data_json, source[platform|manual|mocked])
-lessons(id, experiment_id, what_happened, why, change_next, label, source_ids)
-angle_scores(angle_key, wins, losses)
+settings(id, niche, brand_profile, autonomy_level default 2, daily_post_cap, daily_token_budget, kill_switch, model_config, publishing_config, created_at, updated_at)
+campaigns(id, product_name, brief, offer_url, brand_json, status, created_at, updated_at)
+assets(id, campaign_id, kind[image|video], filename, mime_type, bytes, width, height, duration, storage_path, public_url, provider, created_at)
+creatives(id, campaign_id, asset_id, platform[instagram|tiktok|youtube], variant, status[draft|approved|scheduled|published|failed], payload jsonb, upload_job_id, post_url, published_at, scheduled_for, created_at, updated_at)
+creative_metrics(id, creative_id, platform, window[24h|72h|7d], data_json, source[platform|upload_post|manual|mocked], post_id, post_url, created_at)
+account_snapshots(id, platform, data_json, created_at)
+platform_connections(id, platform, account_id, account_name, access_token_enc, refresh_token_enc, expires_at, scopes, created_at, updated_at)
+publishing_apps(id, platform, client_id, client_secret_enc, redirect_uri, scopes, created_at, updated_at)
+scheduled_posts(id, creative_id, platform, scheduled_for, status, post_id, post_url, error, created_at, updated_at)
+runs(id, job, goal, status[running|paused|stopped|done|failed], started_at, finished_at)
+run_steps(id, run_id, tool, input, output, created_at)
+tool_results(id, source, payload, created_at)
 
-2. AGENT CORE (lib/agent.ts)
-runAgent(goal, jobName): create a run row. Loop max 12 steps: call the LLM with the system prompt, memory context, and the tool list. If it returns a tool call: BEFORE executing, check run.status (stop if paused/stopped), check budgets, check autonomy rules, then execute, store the result in tool_results, log a run_steps row. Stop when the model calls finish(summary). Post the summary into the chat.
-Context assembly: settings, last 10 lessons, top 5 and bottom 3 angle_scores, recent signals, recent patterns.
+2. THE PIPELINE (app/api/canvas/pipeline/route.ts)
+One SSE stream that runs the job and narrates it:
+- Read the brief: create the campaign from the instruction.
+- Look at the media: send the uploaded image (or extracted video frames) to
+  the vision model. Report what it sees, the angles worth testing and the
+  risks.
+- Write the ads: platform-native hooks, captions, hashtags, scripts and
+  YouTube titles. Two variants per platform. One `creatives` row each.
+- Render the ad image: composite the product photo with hook, CTA and
+  branding into a real 9:16 / 1:1 / 16:9 PNG and store it as an asset.
+- Publish: stays pending until the user approves. That is the only wait.
+Events: message, block, step, campaign, done.
 
-3. TOOL REGISTRY (lib/tools/)
-Interface Tool { name, description, schema, run(input) }. The agent picks tools. Adding a tool must not change agent.ts.
-Tools: reddit_search, hashtag_suggestions (Roam's own model), decompose_trend (LLM: emotion, mechanic, format, why_it_works), generate_image, create_draft, request_approval, schedule_post (self-hosted platform APIs, platforms only ["instagram","tiktok"], reject others, idempotency key, encrypted OAuth tokens server-side), get_analytics (platform APIs), read_memory, write_lesson, finish.
+3. PLATFORM CHOICE IS THE AGENT'S JOB
+Photos go to Instagram and TikTok. Footage also goes to YouTube, because
+YouTube only accepts video. The user does not pick platforms.
 
-4. EVIDENCE VALIDATOR
-Every insight and lesson is {claim, label, source_ids}. Before saving, validate: "measured" requires source_ids that exist in tool_results or metrics; otherwise downgrade to "inferred". Never show a mocked metric without a visible "mocked" tag.
+4. ONE APPROVAL GATE
+Nothing publishes without an explicit approval. The canvas offers a single
+"Approve & publish all" action that approves the batch and publishes it. The
+publish API must refuse a creative that is not `approved`.
 
-5. CRON JOBS (each calls runAgent with a goal)
-- scout, every 6h: find new demand signals for the niche from 2+ tools, then decompose 3 viral patterns. Save signals and patterns.
-- strategist, daily: read memory; pick up to daily_post_cap experiments. 80% exploit the best angle_scores; 20% explore (one random-angle, one outside_category using a pattern from a different niche). Each draft: hook, caption, hashtags, image prompt, UTM link. It must state which lesson it used and what it changed because of it. Set status awaiting_approval and post an approval card in chat.
-- publisher, every 10 min: publish approved experiments that are due. Never publish unapproved ones.
-- analyst, every 3h: for published experiments at +24h/+72h/+7d, pull analytics, add UTM clicks and manual sales, save metrics.
-- reflector, after analyst: compare each result to the baseline, write a lesson (what happened, why, change next, with label), update angle_scores, promote an explore angle that beat baseline.
+5. LEARNING LOOP
+The analyst pulls live numbers from the platform APIs into `creative_metrics`
+per window (24h / 72h / 7d). The variant writer reads those numbers, finds
+the weak spot (the hook that did not land, the caption that got no comments)
+and writes a new variant that tries to beat it. The new creative is a draft
+and waits for the same one approval.
 
-6. CHAT UI
-ChatGPT-style, light theme, purple accents for agent activity. Sidebar: campaigns and runs. The user can: ask anything, say "run scout now", "pause", "stop", "why did you pick this", "focus on X". Cron jobs post proactive messages. Approval cards with Approve / Reject / Edit. Run log viewer from run_steps. Pause/Resume/Stop buttons. A global kill switch.
+6. CRON JOBS
+- publisher, every 10 min: publish creatives whose schedule is due.
+- analyst, every 3h: for published creatives that have aged into a new window,
+  pull analytics and save metrics.
+- variant, daily: write the next variant from measured performance.
+Every job checks the kill switch first.
 
-7. DEMO MODE
-A "fast-forward" button: runs analyst + reflector immediately on seeded metrics with source "mocked", then triggers strategist so it cites the new lesson. Seed one niche with sample signals.
+7. UI
+Two views only. Agent: a canvas with a drop zone, a step trail, what the
+agent saw, and one card per ad (rendered image, hook, caption, hashtags,
+inline editing, re-render, download PNG). Results: live posts, views, likes,
+comments, engagement rate, a per-platform breakdown and the top ads. A
+settings dialog holds model routing and platform setup. A global kill switch
+sits in the header.
 
-Build order: DB → agent core + tool registry → tools → validator → cron jobs → chat UI → control + logs → demo mode. Don't add features beyond this list. README with env vars
+8. PLATFORM SETUP
+Instagram, TikTok and YouTube OAuth apps are configured by the user. The app
+ships a guide (documentation/platform-setup.md, rendered in-app at
+/documentation/platform-setup) plus a status panel that says exactly what is
+missing for each platform.
+
+Build order: DB → store abstraction → LLM layer → creative engine → renderer
+→ pipeline → canvas → publish → dashboard → background jobs. Don't add
+features beyond this list. README with env vars.

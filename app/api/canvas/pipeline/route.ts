@@ -7,16 +7,12 @@ import {
   saveToolResult,
 } from "@/lib/db";
 import { analyzeAsset, generateCreatives } from "@/lib/creative/engine";
-import { renderAdImage } from "@/lib/creative/render";
-import { storeAssetFile } from "@/lib/assets/storage";
-import { createAsset, updateCreative } from "@/lib/db";
+import { formatForPlatform, renderCreativeAd } from "@/lib/creative/render";
 import type { CanvasEvent, CanvasMessage, CanvasStep } from "@/lib/canvas/types";
 import type { SocialPlatform } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
-
-const PLATFORMS: SocialPlatform[] = ["instagram", "tiktok", "youtube"];
 
 interface PipelineRequest {
   campaign_id?: string;
@@ -29,6 +25,25 @@ interface PipelineRequest {
 
 function sseEvent(event: CanvasEvent): string {
   return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+/** Turns a free-form instruction into a short, human-readable campaign name. */
+function campaignNameFrom(instruction: string): string {
+  const firstSentence = instruction.split(/[.\n!?]/)[0]?.trim() ?? "";
+  const cleaned = firstSentence.replace(/\s+/g, " ");
+  if (!cleaned) return "New product";
+  return cleaned.length > 42 ? `${cleaned.slice(0, 41).trimEnd()}…` : cleaned;
+}
+
+/**
+ * Chooses where the ad should run.
+ *
+ * The user does not pick platforms: photos go to Instagram and TikTok,
+ * footage also goes to YouTube because YouTube only accepts video.
+ */
+function choosePlatforms(assetKind: "image" | "video" | null): SocialPlatform[] {
+  if (assetKind === "video") return ["instagram", "tiktok", "youtube"];
+  return ["instagram", "tiktok"];
 }
 
 /**
@@ -114,7 +129,7 @@ export async function POST(req: Request) {
             settings.brand_profile?.name ||
             "New product";
           campaign = await createCampaign({
-            name: productName,
+            name: campaignNameFrom(body.instruction ?? productName),
             product_name: productName,
             product_url: settings.brand_profile?.offer_url ?? null,
             audience: settings.brand_profile?.audience ?? null,
@@ -128,6 +143,9 @@ export async function POST(req: Request) {
           fail("That media file no longer exists. Upload it again.");
           return;
         }
+
+        // The client keeps working on this product for follow-up requests.
+        send({ type: "campaign", campaign });
 
         pushStep(
           "brief",
@@ -178,22 +196,13 @@ export async function POST(req: Request) {
           "running"
         );
 
-        const platforms = (
-          Array.isArray(body.platforms) && body.platforms.length
-            ? body.platforms
-            : ["instagram", "tiktok"]
-        ).filter((p): p is SocialPlatform =>
-          PLATFORMS.includes(p as SocialPlatform)
-        );
-        const variants = Math.min(
-          4,
-          Math.max(1, Math.round(Number(body.variants ?? 2) || 2))
-        );
+        const platforms = choosePlatforms(asset?.kind ?? null);
+        const variants = 2;
 
         const { creatives, tokensUsed } = await generateCreatives({
           campaign,
           asset,
-          platforms: platforms.length ? platforms : ["instagram", "tiktok"],
+          platforms,
           variantsPerPlatform: variants,
           extraNotes: body.instruction,
         });
@@ -201,7 +210,7 @@ export async function POST(req: Request) {
         pushStep(
           "copy",
           "Write the ads",
-          `${creatives.length} creatives across ${platforms.length || 2} platforms`,
+          `${creatives.length} creatives across ${platforms.length} platforms`,
           "done"
         );
 
@@ -222,51 +231,18 @@ export async function POST(req: Request) {
         );
 
         let rendered = 0;
+        const renderErrors: string[] = [];
         for (const creative of creatives) {
           try {
-            const productAsset = asset ?? (creative.asset_id ? await getAsset(creative.asset_id) : null);
-            const format =
-              creative.platform === "youtube"
-                ? "landscape"
-                : creative.platform === "tiktok"
-                  ? "story"
-                  : "feed";
+            const productAsset =
+              asset ?? (creative.asset_id ? await getAsset(creative.asset_id) : null);
 
-            const renderedAd = await renderAdImage({
-              campaign,
+            const updated = await renderCreativeAd(
               creative,
+              campaign,
               productAsset,
-              format,
-            });
-
-            const stored = await storeAssetFile({
-              buffer: renderedAd.buffer,
-              filename: `ad-${creative.id}-${format}.png`,
-              mimeType: "image/png",
-              kind: "image",
-            });
-
-            const storedAsset = await createAsset({
-              campaign_id: campaign.id,
-              kind: "image",
-              filename: `ad-${creative.id}-${format}.png`,
-              mime_type: "image/png",
-              bytes: renderedAd.buffer.length,
-              width: renderedAd.width,
-              height: renderedAd.height,
-              storage_path: stored.storage_path,
-              public_url: stored.public_url,
-              provider: stored.provider,
-            });
-
-            const updated = await updateCreative(creative.id, {
-              payload: {
-                ...creative.payload,
-                rendered_asset_id: storedAsset.id,
-                rendered_url: storedAsset.public_url,
-                rendered_format: format,
-              },
-            });
+              formatForPlatform(creative.platform)
+            );
 
             send({
               type: "block",
@@ -274,9 +250,12 @@ export async function POST(req: Request) {
               block: { kind: "creative", creative: updated, campaign },
             });
             rendered += 1;
-          } catch {
-            // A render failure should not sink the whole batch; the copy is
+          } catch (err) {
+            // A render failure should not sink the whole batch: the copy is
             // still usable and can be rendered again from the canvas.
+            renderErrors.push(
+              err instanceof Error ? err.message : "Unknown render error"
+            );
           }
         }
 
@@ -285,7 +264,9 @@ export async function POST(req: Request) {
           "Render the ad image",
           rendered > 0
             ? `${rendered} ad images ready to review`
-            : "Could not render images, you can retry from the card",
+            : renderErrors[0]
+              ? `Could not render: ${renderErrors[0]}`
+              : "Could not render images, you can retry from the card",
           rendered > 0 ? "done" : "error"
         );
 

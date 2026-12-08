@@ -6,9 +6,6 @@ import {
   listCampaigns,
   listCreativeMetrics,
   listCreatives,
-  listExperiments,
-  listMetrics,
-  listRuns,
 } from "@/lib/db";
 import { getStoreInfo } from "@/lib/store";
 import type { MetricData } from "@/lib/types";
@@ -57,9 +54,6 @@ export async function GET() {
       assets,
       creatives,
       creativeMetrics,
-      experiments,
-      metrics,
-      runs,
       snapshots,
       dailyTokensUsed,
     ] = await Promise.all([
@@ -68,9 +62,6 @@ export async function GET() {
       listAssets(),
       listCreatives(),
       listCreativeMetrics(),
-      listExperiments(),
-      listMetrics(),
-      listRuns(50),
       listAccountSnapshots(),
       getDailyTokensUsed(),
     ]);
@@ -135,12 +126,14 @@ export async function GET() {
       .sort((a, b) => b.views - a.views)
       .slice(0, 8);
 
-    const failedRuns = runs.filter((r) => r.status === "failed").length;
+    const failedCreatives = creatives.filter(
+      (creative) => creative.status === "failed"
+    ).length;
 
     return NextResponse.json({
       store: storeInfo,
       llm_providers: getProviderStatus(),
-      publishing_configured: isPublishingConfigured(),
+      publishing_configured: await isPublishingConfigured(),
       totals: {
         campaigns: campaigns.length,
         assets: assets.length,
@@ -148,10 +141,7 @@ export async function GET() {
         draft_creatives: creatives.filter((c) => c.status === "draft").length,
         approved_creatives: creatives.filter((c) => c.status === "approved").length,
         published_creatives: published.length,
-        published_experiments: experiments.filter((e) => e.status === "published")
-          .length,
-        runs: runs.length,
-        failed_runs: failedRuns,
+        failed_creatives: failedCreatives,
         daily_tokens_used: dailyTokensUsed,
         views,
         likes,
@@ -164,7 +154,6 @@ export async function GET() {
       by_platform: Array.from(byPlatform.values()),
       top_creatives: topCreatives,
       account_snapshots: snapshots.slice(0, 6),
-      experiment_metrics_total: metrics.length,
     });
   } catch (err) {
     return NextResponse.json(

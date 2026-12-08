@@ -2,9 +2,7 @@ import type {
   LlmMessage,
   LlmProviderId,
   LlmRequest,
-  LlmToolDefinition,
   LlmTurn,
-  ToolUseCall,
 } from "../types";
 import { findModel } from "../catalog";
 
@@ -26,24 +24,6 @@ interface ContentPart {
 interface ChatMessage {
   role: string;
   content: string | ContentPart[] | null;
-  tool_calls?: Array<{
-    id: string;
-    type: string;
-    function: { name: string; arguments: string };
-  }>;
-  tool_call_id?: string;
-  name?: string;
-}
-
-function toOpenAiTools(tools: LlmToolDefinition[]) {
-  return tools.map((tool) => ({
-    type: "function" as const,
-    function: {
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.schema,
-    },
-  }));
 }
 
 export function toOpenAiMessages(messages: LlmMessage[]): ChatMessage[] {
@@ -63,46 +43,10 @@ export function toOpenAiMessages(messages: LlmMessage[]): ChatMessage[] {
       continue;
     }
 
-    if (message.role === "assistant") {
-      const assistant: ChatMessage = {
-        role: "assistant",
-        content: message.content || null,
-      };
-      if (message.toolCalls?.length) {
-        assistant.tool_calls = message.toolCalls.map((call) => ({
-          id: call.id,
-          type: "function",
-          function: {
-            name: call.name,
-            arguments: JSON.stringify(call.input ?? {}),
-          },
-        }));
-      }
-      out.push(assistant);
-      continue;
-    }
-
-    out.push({
-      role: "tool",
-      tool_call_id: message.toolCallId ?? "",
-      content: message.content,
-    });
+    out.push({ role: "assistant", content: message.content });
   }
 
   return out;
-}
-
-function parseToolArguments(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === "object") return raw as Record<string, unknown>;
-  if (typeof raw !== "string" || !raw.trim()) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
 }
 
 function readText(content: unknown): string {
@@ -161,15 +105,14 @@ export async function completeOpenAiCompatible(
     temperature: request.temperature ?? 0.7,
   };
 
-  if (request.tools?.length) {
-    body.tools = toOpenAiTools(request.tools);
-    body.tool_choice = "auto";
-  }
   if (request.jsonMode) {
     body.response_format = { type: "json_object" };
   }
   if (options.extraBody) {
     Object.assign(body, options.extraBody);
+  }
+  if (request.extraBody) {
+    Object.assign(body, request.extraBody);
   }
 
   const controller = new AbortController();
@@ -217,26 +160,10 @@ export async function completeOpenAiCompatible(
   const message = (choice.message ?? {}) as Record<string, unknown>;
 
   const text = readText(message.content);
-  const rawToolCalls = (message.tool_calls ?? []) as Array<
-    Record<string, unknown>
-  >;
-
-  const toolCalls: ToolUseCall[] = rawToolCalls.map((call, index) => {
-    const fn = (call.function ?? {}) as Record<string, unknown>;
-    return {
-      id: String(call.id ?? `call_${index}`),
-      name: String(fn.name ?? ""),
-      input: parseToolArguments(fn.arguments),
-    };
-  });
 
   const finishReason = String(choice.finish_reason ?? "");
   const stopReason =
-    toolCalls.length > 0 || finishReason === "tool_calls"
-      ? "tool_use"
-      : finishReason === "length"
-        ? "max_tokens"
-        : "end_turn";
+    finishReason === "length" ? "max_tokens" : "end_turn";
 
   const usage = (data.usage ?? {}) as Record<string, unknown>;
   const promptTokens = Number(usage.prompt_tokens ?? 0);
@@ -249,7 +176,6 @@ export async function completeOpenAiCompatible(
   return {
     stopReason,
     text: text.trim(),
-    toolCalls,
     tokensUsed,
     model: options.model,
     provider: options.provider,

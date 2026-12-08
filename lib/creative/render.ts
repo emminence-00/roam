@@ -1,5 +1,6 @@
 import sharp, { type Sharp } from "sharp";
-import { readAssetBytes } from "@/lib/assets/storage";
+import { readAssetBytes, storeAssetFile } from "@/lib/assets/storage";
+import { createAsset, updateCreative } from "@/lib/db";
 import type { Asset, Campaign, Creative } from "@/lib/types";
 
 export type AdFormat = "story" | "feed" | "landscape";
@@ -62,6 +63,12 @@ function svgTextLines(
     .join("\n");
 }
 
+/**
+ * Rough average glyph width as a fraction of the font size, used to keep
+ * text inside the canvas instead of guessing a character count.
+ */
+const GLYPH_RATIO = 0.58;
+
 export interface RenderAdOptions {
   campaign: Campaign;
   creative: Creative;
@@ -104,48 +111,104 @@ export async function renderAdImage(options: RenderAdOptions): Promise<RenderedA
     });
   }
 
-  const hook = creative.payload.hook || campaign.product_name;
-  const isLandscape = format === "landscape";
-  const headlineSize = isLandscape ? 92 : 104;
-  const maxChars = isLandscape ? 26 : 22;
-  const headline = wrapText(hook, maxChars, isLandscape ? 3 : 4);
-
-  const brand = campaign.name || campaign.product_name;
-  const cta = creative.payload.cta ?? "";
-
   const padding = Math.round(width * 0.075);
-  const headlineY = isLandscape ? height * 0.56 : height * 0.66;
+  const available = width - padding * 2;
+
+  /* ------------------------------------------------------------ brand line */
+
+  const brandFontSize = isSmall(format) ? 34 : 42;
+  const brandMaxChars = Math.max(10, Math.floor(available / (brandFontSize * GLYPH_RATIO)));
+  const brandLines = wrapText(
+    campaign.name || campaign.product_name,
+    brandMaxChars,
+    2
+  );
+
+  /* -------------------------------------------------------------- headline */
+
+  const headlineSize = format === "landscape" ? 88 : format === "feed" ? 84 : 104;
+  const headlineMaxChars = Math.max(
+    8,
+    Math.floor(available / (headlineSize * GLYPH_RATIO))
+  );
+  const headlineLines = wrapText(
+    creative.payload.hook || campaign.product_name,
+    headlineMaxChars,
+    format === "landscape" ? 3 : 4
+  );
   const lineHeight = Math.round(headlineSize * 1.14);
+
+  /* ------------------------------------------------------------------- cta */
+
+  const cta = (creative.payload.cta ?? "").trim();
+  const ctaFontSize = format === "landscape" ? 34 : 40;
+  const ctaMaxChars = Math.max(
+    8,
+    Math.floor((available - 96) / (ctaFontSize * GLYPH_RATIO))
+  );
+  const ctaLines = wrapText(cta, ctaMaxChars, 2);
+  const ctaText = ctaLines.join(" ");
+  const ctaHeight = ctaFontSize + 36;
+  const ctaWidth = Math.min(
+    available,
+    Math.round(ctaText.length * ctaFontSize * GLYPH_RATIO + 72)
+  );
+
+  /* -------------------------------------------------------- vertical layout */
+
+  const ctaBlock = ctaText ? ctaHeight + Math.round(padding * 0.5) : 0;
+
+  // The headline block sits above the CTA, anchored to the bottom of the
+  // safe area. `headlineBottom` is the baseline of the LAST line.
+  const bottomSafe = height - padding;
+  const headlineBottom = bottomSafe - ctaBlock - Math.round(padding * 0.35);
+  const headlineBaseline =
+    headlineBottom - (headlineLines.length - 1) * lineHeight;
+
+  // Keep the headline inside the canvas even when it is very long.
+  const minHeadlineBaseline =
+    padding +
+    brandLines.length * (brandFontSize + 8) +
+    24 +
+    headlineSize;
+  const headlineBaselineY = Math.max(headlineBaseline, minHeadlineBaseline);
+
+  const brandBaseline = padding + brandFontSize;
+  const ctaTop = bottomSafe - ctaHeight;
 
   const overlay = `
 <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#000000" stop-opacity="${isLandscape ? 0.35 : 0.25}"/>
-      <stop offset="40%" stop-color="#000000" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.92"/>
+      <stop offset="0%" stop-color="#000000" stop-opacity="${format === "landscape" ? 0.4 : 0.28}"/>
+      <stop offset="35%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="70%" stop-color="#000000" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.94"/>
     </linearGradient>
   </defs>
   <rect width="${width}" height="${height}" fill="url(#scrim)"/>
   <rect x="0" y="0" width="${width}" height="${Math.round(height * 0.012)}" fill="${brandColor}"/>
-  ${svgTextLines([brand], padding, padding + 44, 42, 48, {
+  ${svgTextLines(brandLines, padding, brandBaseline, brandFontSize, brandFontSize + 8, {
     fill: "#ffffff",
     weight: 700,
   })}
-  ${svgTextLines(headline, padding, headlineY, headlineSize, lineHeight, {
+  ${svgTextLines(headlineLines, padding, headlineBaselineY, headlineSize, lineHeight, {
     fill: "#ffffff",
     weight: 800,
   })}
   ${
-    cta
-      ? `<rect x="${padding}" y="${height - padding - 96}" width="${Math.min(
-          width - padding * 2,
-          Math.round(cta.length * 30 + 80)
-        )}" height="96" rx="48" fill="${brandColor}"/>
-         ${svgTextLines([cta], padding + 40, height - padding - 30, 42, 48, {
-           fill: "#0a0a0a",
-           weight: 800,
-         })}`
+    ctaText
+      ? `<rect x="${padding}" y="${ctaTop}" width="${ctaWidth}" height="${ctaHeight}" rx="${Math.round(
+          ctaHeight / 2
+        )}" fill="${brandColor}"/>
+         ${svgTextLines(
+           [ctaText],
+           padding + 36,
+           ctaTop + Math.round(ctaHeight * 0.64),
+           ctaFontSize,
+           ctaFontSize,
+           { fill: "#0a0a0a", weight: 800 }
+         )}`
       : ""
   }
 </svg>`;
@@ -156,4 +219,79 @@ export async function renderAdImage(options: RenderAdOptions): Promise<RenderedA
     .toBuffer();
 
   return { buffer, width, height, mimeType: "image/png" };
+}
+
+function isSmall(format: AdFormat): boolean {
+  return format === "landscape";
+}
+
+/**
+ * Picks the ad format that fits a platform.
+ *
+ * Reels and Shorts want vertical, the feed wants square, YouTube wants wide.
+ */
+export function formatForPlatform(
+  platform: string
+): AdFormat {
+  if (platform === "youtube") return "landscape";
+  if (platform === "tiktok") return "story";
+  return "feed";
+}
+
+/**
+ * Renders the ad image for a creative, stores it as an asset and points the
+ * creative at it.
+ *
+ * Both the interactive canvas and the background publisher use this, so the
+ * image that goes live is always the one the user reviewed.
+ */
+export async function renderCreativeAd(
+  creative: Creative,
+  campaign: Campaign,
+  productAsset: Asset | null,
+  format?: AdFormat
+): Promise<Creative> {
+  const targetFormat = format ?? formatForPlatform(creative.platform);
+
+  const rendered = await renderAdImage({
+    campaign,
+    creative,
+    productAsset,
+    format: targetFormat,
+  });
+
+  // The asset id has to be shared between storage and the database row,
+  // otherwise the proxied public URL points at a row that does not exist.
+  const assetId = crypto.randomUUID();
+
+  const stored = await storeAssetFile({
+    id: assetId,
+    buffer: rendered.buffer,
+    filename: `ad-${creative.id}-${targetFormat}.png`,
+    mimeType: "image/png",
+    kind: "image",
+  });
+
+  const asset = await createAsset({
+    id: assetId,
+    campaign_id: campaign.id,
+    kind: "image",
+    filename: `ad-${creative.id}-${targetFormat}.png`,
+    mime_type: "image/png",
+    bytes: rendered.buffer.length,
+    width: rendered.width,
+    height: rendered.height,
+    storage_path: stored.storage_path,
+    public_url: stored.public_url,
+    provider: stored.provider,
+  });
+
+  return updateCreative(creative.id, {
+    payload: {
+      ...creative.payload,
+      rendered_asset_id: asset.id,
+      rendered_url: asset.public_url,
+      rendered_format: targetFormat,
+    },
+  });
 }

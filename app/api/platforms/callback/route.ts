@@ -4,7 +4,7 @@ import {
   isAllowedPlatform,
 } from "@/lib/publishing";
 import { verifyState } from "@/lib/publishing/crypto";
-import { appBaseUrl } from "@/lib/publishing/config";
+import { resolveAppBaseUrl } from "@/lib/publishing/config";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ export async function GET(req: Request) {
   const platform = payload && isAllowedPlatform(payload.platform)
     ? payload.platform
     : null;
-  const fallback = `${appBaseUrl()}/`;
+  const fallback = `${await resolveAppBaseUrl()}/`;
   const destination = payload?.redirect ?? fallback;
 
   if (oauthError) {
