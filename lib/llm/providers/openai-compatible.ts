@@ -119,6 +119,17 @@ function readText(content: unknown): string {
   return "";
 }
 
+/** HTTP error from a provider, with the status code preserved for retries. */
+export class LlmHttpError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "LlmHttpError";
+    this.status = status;
+  }
+}
+
 async function readErrorMessage(res: Response): Promise<string> {
   const raw = await res.text().catch(() => "");
   if (!raw) return res.statusText || "Unknown error";
@@ -194,8 +205,9 @@ export async function completeOpenAiCompatible(
 
   if (!res.ok) {
     const detail = await readErrorMessage(res);
-    throw new Error(
-      `${options.provider} request to ${options.model} failed (${res.status}): ${detail}`
+    throw new LlmHttpError(
+      `${options.provider} request to ${options.model} failed (${res.status}): ${detail}`,
+      res.status
     );
   }
 

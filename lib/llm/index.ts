@@ -15,8 +15,7 @@ import {
 } from "./config";
 import type { ResolvedModelConfig } from "./config";
 import { anthropicComplete } from "./providers/anthropic";
-import { nvidiaComplete } from "./providers/nvidia";
-import { customOpenAiCompatibleComplete } from "./providers/openai-compatible";
+import { nvidiaCompatibleComplete, nvidiaComplete } from "./providers/nvidia";
 import type {
   LlmMessage,
   LlmRequest,
@@ -44,7 +43,7 @@ async function runModel(model: string, request: LlmRequest): Promise<LlmTurn> {
     case "nvidia":
       return nvidiaComplete(request, model);
     case "openai-compatible":
-      return customOpenAiCompatibleComplete(request, model);
+      return nvidiaCompatibleComplete(request, model);
     default:
       throw new Error(`Unsupported provider for model ${model}`);
   }
