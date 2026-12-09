@@ -158,6 +158,17 @@ export function AgentCanvas() {
     );
   }
 
+  function removeCreative(id: string) {
+    setMessages((prev) =>
+      prev.map((msg) => ({
+        ...msg,
+        blocks: msg.blocks.filter(
+          (block) => block.kind !== "creative" || block.creative?.id !== id
+        ),
+      }))
+    );
+  }
+
   async function uploadFile(file: File): Promise<Asset | null> {
     setUploading(true);
     try {
@@ -182,7 +193,25 @@ export function AgentCanvas() {
     if (running) return;
 
     const userText = instruction.trim();
-    const asset = options?.asset ?? attachment;
+    let asset = options?.asset ?? attachment;
+
+    if (asset) {
+      try {
+        const check = await fetch(`/api/assets/file/${asset.id}`, {
+          method: "HEAD",
+          cache: "no-store",
+        });
+        if (!check.ok) {
+          setAttachment(null);
+          asset = null;
+          toast.warning("The previous media file is no longer available. Re-upload it.");
+        }
+      } catch {
+        setAttachment(null);
+        asset = null;
+        toast.warning("The previous media file could not be accessed. Re-upload it.");
+      }
+    }
 
     if (!userText && !asset) {
       toast.error("Drop a product photo or describe the product first");
@@ -274,7 +303,14 @@ export function AgentCanvas() {
         body: JSON.stringify(patch),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Update failed");
+      if (!res.ok) {
+        if (res.status === 404) {
+          removeCreative(id);
+          toast.error("That ad is no longer available. Generate it again.");
+          return;
+        }
+        throw new Error(data.error ?? "Update failed");
+      }
       replaceCreative(id, data.creative as Creative);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Update failed");
@@ -290,7 +326,14 @@ export function AgentCanvas() {
         body: JSON.stringify({ format }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Render failed");
+      if (!res.ok) {
+        if (res.status === 404) {
+          removeCreative(id);
+          toast.error("That ad is no longer available. Generate it again.");
+          return;
+        }
+        throw new Error(data.error ?? "Render failed");
+      }
       replaceCreative(id, data.creative as Creative);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Render failed");
@@ -309,7 +352,14 @@ export function AgentCanvas() {
         body: JSON.stringify({}),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Publishing failed");
+      if (!res.ok) {
+        if (res.status === 404) {
+          removeCreative(id);
+          toast.error("That ad is no longer available. Generate it again.");
+          return;
+        }
+        throw new Error(data.error ?? "Publishing failed");
+      }
       replaceCreative(id, data.creative as Creative);
       toast.success(
         data.post_urls?.length
@@ -349,9 +399,72 @@ export function AgentCanvas() {
     if (publishing || publishable.length === 0) return;
     setPublishing(true);
     let published = 0;
+    let staleCount = 0;
     const failures: string[] = [];
 
+    let liveCreatives: Creative[];
+    try {
+      const refresh = await fetch("/api/creatives", { cache: "no-store" });
+      const data = (await refresh.json()) as {
+        creatives?: Creative[];
+        error?: string;
+      };
+      if (!refresh.ok || !Array.isArray(data.creatives)) {
+        throw new Error(data.error ?? "Could not refresh saved ads");
+      }
+      liveCreatives = data.creatives;
+    } catch (err) {
+      setPublishing(false);
+      toast.error(err instanceof Error ? err.message : "Could not refresh saved ads");
+      return;
+    }
+
+    const savedById = new Map(liveCreatives.map((creative) => [creative.id, creative]));
+    const currentCreatives: Creative[] = [];
     for (const creative of publishable) {
+      const saved = savedById.get(creative.id);
+      if (!saved) {
+        removeCreative(creative.id);
+        staleCount += 1;
+        continue;
+      }
+      currentCreatives.push(saved);
+      replaceCreative(creative.id, saved);
+    }
+
+    if (currentCreatives.length === 0) {
+      setPublishing(false);
+      toast.error("These ads are no longer saved. Run the agent again to create fresh ads.");
+      return;
+    }
+
+    let connectedPlatforms: Set<string>;
+    try {
+      const platformsResponse = await fetch("/api/platforms", {
+        cache: "no-store",
+      });
+      const platformsData = (await platformsResponse.json()) as {
+        platforms?: Array<{ id: string; connected: boolean }>;
+        error?: string;
+      };
+      if (!platformsResponse.ok || !Array.isArray(platformsData.platforms)) {
+        throw new Error(platformsData.error ?? "Could not check connected platforms");
+      }
+      connectedPlatforms = new Set(
+        platformsData.platforms
+          .filter((platform) => platform.connected)
+          .map((platform) => platform.id)
+      );
+    } catch (err) {
+      setPublishing(false);
+      toast.error(
+        err instanceof Error ? err.message : "Could not check connected platforms"
+      );
+      return;
+    }
+
+    let approvedOnly = 0;
+    for (const creative of currentCreatives) {
       try {
         if (creative.status !== "approved") {
           const approveRes = await fetch(`/api/creatives/${creative.id}`, {
@@ -361,10 +474,20 @@ export function AgentCanvas() {
           });
           const approveData = await approveRes.json();
           if (!approveRes.ok) {
+            if (approveRes.status === 404) {
+              removeCreative(creative.id);
+              staleCount += 1;
+              continue;
+            }
             failures.push(approveData.error ?? "Could not approve");
             continue;
           }
           replaceCreative(creative.id, approveData.creative as Creative);
+        }
+
+        if (!connectedPlatforms.has(creative.platform)) {
+          approvedOnly += 1;
+          continue;
         }
 
         const res = await fetch(`/api/creatives/${creative.id}/publish`, {
@@ -374,6 +497,11 @@ export function AgentCanvas() {
         });
         const data = await res.json();
         if (!res.ok) {
+          if (res.status === 404) {
+            removeCreative(creative.id);
+            staleCount += 1;
+            continue;
+          }
           failures.push(data.error ?? "Could not publish");
           continue;
         }
@@ -389,6 +517,14 @@ export function AgentCanvas() {
 
     if (published > 0) {
       toast.success(`Published ${published} ad${published === 1 ? "" : "s"}`);
+    }
+    if (approvedOnly > 0) {
+      toast.warning(
+        `${approvedOnly} ad${approvedOnly === 1 ? " was" : "s were"} approved, but the platform account isn't connected. Connect it in Settings → Platforms to publish.`
+      );
+    }
+    if (staleCount > 0 && failures.length === 0 && published === 0) {
+      toast.error("Those ads are no longer saved. Run the agent again to create fresh ads.");
     }
     if (failures.length > 0) {
       toast.error(failures[0]);

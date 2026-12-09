@@ -139,10 +139,6 @@ export async function POST(req: Request) {
         }
 
         const asset = body.asset_id ? await getAsset(body.asset_id) : null;
-        if (body.asset_id && !asset) {
-          fail("That media file no longer exists. Upload it again.");
-          return;
-        }
 
         // The client keeps working on this product for follow-up requests.
         send({ type: "campaign", campaign });
