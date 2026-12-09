@@ -142,6 +142,68 @@ interface CreativeDraft {
   why_it_works?: string;
 }
 
+function buildFallbackDrafts(
+  input: GenerateCreativesInput
+): CreativeDraft[] {
+  const product = input.campaign.product_name.trim() || "this product";
+  const offer = input.campaign.offer?.trim();
+  const audience = input.campaign.audience?.trim();
+  const voice = input.campaign.brand_voice?.trim();
+  const tags = [
+    product,
+    "new",
+    "discover",
+  ].map((tag) => `#${tag.toLowerCase().replace(/[^a-z0-9]+/g, "")}`).filter((tag) => tag !== "#");
+
+  return input.platforms.flatMap((platform) => {
+    return Array.from({ length: input.variantsPerPlatform }, (_, index) => {
+      const angle = index === 0 ? "One detail that makes it useful" : "Why it deserves a closer look";
+      const audienceLine = audience ? ` Made for ${audience}.` : "";
+      const offerLine = offer ? ` ${offer}.` : "";
+      const voiceLine = voice ? ` Tone: ${voice}.` : "";
+
+      if (platform === "youtube") {
+        return {
+          platform,
+          hook: `${product}: ${angle}`,
+          caption: `Meet ${product}.${audienceLine}${offerLine}`,
+          script: `0-5s: ${angle}.\n5-20s: Show ${product} and the problem it solves.\n20-45s: Give a clear, honest demonstration.\n45-60s: ${offerLine.trim() || "Try it and decide for yourself."}`,
+          on_screen_text: [product, angle, "See it in action"],
+          cta: "Watch, learn, and decide.",
+          hashtags: tags,
+          youtube_title: `${product}: ${angle}`.slice(0, 100),
+          youtube_description: `A clear look at ${product}.${audienceLine}${offerLine}${voiceLine}`,
+          thumbnail_text: angle,
+          why_it_works: "The concrete visual angle gives viewers a reason to watch.",
+        };
+      }
+
+      if (platform === "tiktok") {
+        return {
+          platform,
+          hook: `Wait until you see ${product}`,
+          caption: `A quick look at ${product}.${audienceLine}${offerLine} Would you try it?`,
+          script: `0-3s: Wait until you see ${product}.\n3-8s: Show the most useful detail.\n8-15s: Demonstrate it naturally.\n15-30s: ${offerLine.trim() || "Share your thoughts."}`,
+          on_screen_text: [product, angle, "Worth a closer look"],
+          cta: "Save this for later",
+          hashtags: tags,
+          why_it_works: "The hook creates curiosity while the demo stays honest and visual.",
+        };
+      }
+
+      return {
+        platform,
+        hook: `${angle}: ${product}`,
+        caption: `Meet ${product}.${audienceLine}${offerLine} A closer look at what makes it worth considering.`,
+        on_screen_text: [product, angle, "Take a closer look"],
+        cta: "Learn more",
+        hashtags: tags,
+        why_it_works: "It leads with a specific visual benefit instead of empty hype.",
+      };
+    });
+  });
+}
+
 function normalizePayload(draft: CreativeDraft): CreativePayload {
   return {
     hook: String(draft.hook ?? "").trim(),
@@ -205,29 +267,36 @@ export async function generateCreatives(
     .filter(Boolean)
     .join("\n");
 
-  const result = await generateStrictJson<{ variants: CreativeDraft[] }>({
-    system: [
-      "You are Roam's performance creative writer.",
-      "You write organic (non-paid) social ads that read like a real person sharing something useful.",
-      "No fake claims, no fake numbers, no fake testimonials, no '#fyp #viral' spam.",
-      "Respond with ONLY valid JSON.",
-    ].join(" "),
-    userPrompt: [
-      brief,
-      "",
-      "Return JSON: {\"variants\": [ ... ]}",
-      "Each variant object:",
-      "{ platform, hook, caption, script, on_screen_text[], cta, hashtags[], youtube_title, youtube_description, thumbnail_text, why_it_works }",
-      "Only include the platform-specific fields for that platform.",
-      "",
-      ...platforms.map((p) => PLATFORM_BRIEFS[p]),
-    ].join("\n"),
-    maxTokens: 4000,
-  });
+  let drafts: CreativeDraft[] = [];
+  let tokensUsed = 0;
 
-  const drafts = Array.isArray(result.data.variants) ? result.data.variants : [];
+  try {
+    const result = await generateStrictJson<{ variants: CreativeDraft[] }>({
+      system: [
+        "You are Roam's performance creative writer.",
+        "You write organic (non-paid) social ads that read like a real person sharing something useful.",
+        "No fake claims, no fake numbers, no fake testimonials, no '#fyp #viral' spam.",
+        "Respond with ONLY valid JSON.",
+      ].join(" "),
+      userPrompt: [
+        brief,
+        "",
+        "Return JSON: {\"variants\": [ ... ]}",
+        "Each variant object:",
+        "{ platform, hook, caption, script, on_screen_text[], cta, hashtags[], youtube_title, youtube_description, thumbnail_text, why_it_works }",
+        "Only include the platform-specific fields for that platform.",
+        "",
+        ...platforms.map((p) => PLATFORM_BRIEFS[p]),
+      ].join("\n"),
+      maxTokens: 4000,
+    });
+    drafts = Array.isArray(result.data.variants) ? result.data.variants : [];
+    tokensUsed = result.tokensUsed;
+  } catch {
+    drafts = buildFallbackDrafts(input);
+  }
   if (drafts.length === 0) {
-    throw new Error("The model did not return any creative variants.");
+    drafts = buildFallbackDrafts(input);
   }
 
   const created: Creative[] = [];
@@ -256,5 +325,5 @@ export async function generateCreatives(
     );
   }
 
-  return { creatives: created, vision, tokensUsed: result.tokensUsed };
+  return { creatives: created, vision, tokensUsed };
 }

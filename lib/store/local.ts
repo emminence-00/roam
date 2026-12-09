@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { open, stat, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { QueryOptions, StoreBackend } from "./types";
 
@@ -6,6 +14,7 @@ type Row = Record<string, unknown>;
 
 const DATA_DIR = process.env.ROAM_DATA_DIR ?? join(process.cwd(), "data");
 const DB_FILE = join(DATA_DIR, "roam-db.json");
+const LOCK_FILE = `${DB_FILE}.lock`;
 
 const EMPTY_DB: Record<string, Row[]> = {
   settings: [],
@@ -22,41 +31,72 @@ const EMPTY_DB: Record<string, Row[]> = {
   scheduled_posts: [],
 };
 
-let cache: Record<string, Row[]> | null = null;
-let writeQueued = false;
-
 function load(): Record<string, Row[]> {
-  if (cache) return cache;
   try {
     if (existsSync(DB_FILE)) {
       const parsed = JSON.parse(readFileSync(DB_FILE, "utf8")) as Record<
         string,
         Row[]
       >;
-      cache = { ...EMPTY_DB, ...parsed };
-      return cache;
+      return { ...EMPTY_DB, ...parsed };
     }
   } catch {
-    // Corrupt file: start clean rather than crashing the whole app.
+    throw new Error(`Could not read local database at ${DB_FILE}`);
   }
-  cache = structuredClone(EMPTY_DB);
-  return cache;
+  return structuredClone(EMPTY_DB);
 }
 
-function persist() {
-  if (writeQueued) return;
-  writeQueued = true;
-  queueMicrotask(() => {
-    writeQueued = false;
-    try {
-      mkdirSync(dirname(DB_FILE), { recursive: true });
-      const tmp = `${DB_FILE}.tmp`;
-      writeFileSync(tmp, JSON.stringify(load(), null, 2));
-      renameSync(tmp, DB_FILE);
-    } catch {
-      // Persistence is best effort; the in-memory copy still works.
+function persist(db: Record<string, Row[]>) {
+  mkdirSync(dirname(DB_FILE), { recursive: true });
+  const tmp = `${DB_FILE}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(db, null, 2));
+    renameSync(tmp, DB_FILE);
+  } finally {
+    if (existsSync(tmp)) {
+      unlinkSync(tmp);
     }
-  });
+  }
+}
+
+async function withDatabaseLock<T>(operation: () => T): Promise<T> {
+  mkdirSync(dirname(DB_FILE), { recursive: true });
+  const startedAt = Date.now();
+  let lock: FileHandle | null = null;
+
+  while (!lock) {
+    try {
+      lock = await open(LOCK_FILE, "wx");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+
+      try {
+        const info = await stat(LOCK_FILE);
+        if (Date.now() - info.mtimeMs > 30_000) {
+          await unlink(LOCK_FILE);
+          continue;
+        }
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw statError;
+        }
+        continue;
+      }
+
+      if (Date.now() - startedAt > 15_000) {
+        throw new Error("Timed out waiting for the local database lock.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
+  try {
+    return operation();
+  } finally {
+    await lock.close();
+    lock = null;
+    await unlink(LOCK_FILE);
+  }
 }
 
 function matches(row: Row, options: QueryOptions): boolean {
@@ -118,17 +158,19 @@ export const localStore: StoreBackend = {
     table: string,
     row: T & Record<string, unknown>
   ): Promise<T> {
-    const db = load();
-    const rows = db[table] ?? (db[table] = []);
-    const now = new Date().toISOString();
-    const next = {
-      id: row.id ?? crypto.randomUUID(),
-      created_at: row.created_at ?? now,
-      ...row,
-    } as Row;
-    rows.push(next);
-    persist();
-    return structuredClone(next) as T;
+    return withDatabaseLock(() => {
+      const db = load();
+      const rows = db[table] ?? (db[table] = []);
+      const now = new Date().toISOString();
+      const next = {
+        id: row.id ?? crypto.randomUUID(),
+        created_at: row.created_at ?? now,
+        ...row,
+      } as Row;
+      rows.push(next);
+      persist(db);
+      return structuredClone(next) as T;
+    });
   },
 
   async update<T extends object>(
@@ -136,14 +178,16 @@ export const localStore: StoreBackend = {
     id: string,
     patch: Partial<T>
   ): Promise<T> {
-    const db = load();
-    const rows = db[table] ?? [];
-    const index = rows.findIndex((row) => row.id === id);
-    if (index === -1) throw new Error(`No row with id ${id} in ${table}`);
-    const next = { ...rows[index], ...patch, updated_at: new Date().toISOString() };
-    rows[index] = next;
-    persist();
-    return structuredClone(next) as T;
+    return withDatabaseLock(() => {
+      const db = load();
+      const rows = db[table] ?? [];
+      const index = rows.findIndex((row) => row.id === id);
+      if (index === -1) throw new Error(`No row with id ${id} in ${table}`);
+      const next = { ...rows[index], ...patch, updated_at: new Date().toISOString() };
+      rows[index] = next;
+      persist(db);
+      return structuredClone(next) as T;
+    });
   },
 
   async upsert<T extends object>(
@@ -151,34 +195,38 @@ export const localStore: StoreBackend = {
     row: T & Record<string, unknown>,
     conflictKey: string
   ): Promise<T> {
-    const db = load();
-    const rows = db[table] ?? (db[table] = []);
-    const key = row[conflictKey];
-    const index = rows.findIndex((candidate) => candidate[conflictKey] === key);
-    const now = new Date().toISOString();
-    if (index === -1) {
+    return withDatabaseLock(() => {
+      const db = load();
+      const rows = db[table] ?? (db[table] = []);
+      const key = row[conflictKey];
+      const index = rows.findIndex((candidate) => candidate[conflictKey] === key);
+      const now = new Date().toISOString();
+      if (index === -1) {
+        const next = {
+          id: row.id ?? crypto.randomUUID(),
+          created_at: row.created_at ?? now,
+          ...row,
+        } as Row;
+        rows.push(next);
+        persist(db);
+        return structuredClone(next) as T;
+      }
       const next = {
-        id: row.id ?? crypto.randomUUID(),
-        created_at: row.created_at ?? now,
+        ...rows[index],
         ...row,
-      } as Row;
-      rows.push(next);
-      persist();
+        updated_at: now,
+      };
+      rows[index] = next;
+      persist(db);
       return structuredClone(next) as T;
-    }
-    const next = {
-      ...rows[index],
-      ...row,
-      updated_at: now,
-    };
-    rows[index] = next;
-    persist();
-    return structuredClone(next) as T;
+    });
   },
 
   async remove(table: string, id: string): Promise<void> {
-    const db = load();
-    db[table] = (db[table] ?? []).filter((row) => row.id !== id);
-    persist();
+    await withDatabaseLock(() => {
+      const db = load();
+      db[table] = (db[table] ?? []).filter((row) => row.id !== id);
+      persist(db);
+    });
   },
 };

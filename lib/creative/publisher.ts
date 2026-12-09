@@ -89,7 +89,13 @@ async function resolvePublishableAsset(
 
   const originalId = creative.asset_id;
   const original = originalId ? await getAsset(originalId) : null;
-  if (!original) return null;
+  if (!original) {
+    const renderedId = creative.payload.rendered_asset_id;
+    if (typeof renderedId === "string" && renderedId) {
+      return getAsset(renderedId);
+    }
+    return null;
+  }
 
   if (original.kind === "video") return original;
 
