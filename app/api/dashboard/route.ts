@@ -1,16 +1,19 @@
 import { NextResponse } from "next/server";
 import {
   getDailyTokensUsed,
+  getSettings,
   listAccountSnapshots,
   listAssets,
   listCampaigns,
   listCreativeMetrics,
   listCreatives,
+  listScheduledPosts,
 } from "@/lib/db";
 import { getStoreInfo } from "@/lib/store";
 import type { MetricData } from "@/lib/types";
 import { getProviderStatus } from "@/lib/llm/config";
 import { isPublishingConfigured } from "@/lib/publishing";
+import { buildAttributionReport } from "@/lib/creative/scoring";
 
 export const dynamic = "force-dynamic";
 
@@ -50,19 +53,23 @@ export async function GET() {
   try {
     const [
       storeInfo,
+      settings,
       campaigns,
       assets,
       creatives,
       creativeMetrics,
       snapshots,
+      scheduledPosts,
       dailyTokensUsed,
     ] = await Promise.all([
       getStoreInfo(),
+      getSettings(),
       listCampaigns(),
       listAssets(),
       listCreatives(),
       listCreativeMetrics(),
       listAccountSnapshots(),
+      listScheduledPosts(),
       getDailyTokensUsed(),
     ]);
 
@@ -130,6 +137,8 @@ export async function GET() {
       (creative) => creative.status === "failed"
     ).length;
 
+    const attribution = buildAttributionReport(creatives, creativeMetrics);
+
     return NextResponse.json({
       store: storeInfo,
       llm_providers: getProviderStatus(),
@@ -154,6 +163,16 @@ export async function GET() {
       by_platform: Array.from(byPlatform.values()),
       top_creatives: topCreatives,
       account_snapshots: snapshots.slice(0, 6),
+      scheduled_posts: scheduledPosts.slice(0, 12),
+      autonomy: {
+        kill_switch: Boolean(settings.kill_switch),
+        daily_post_cap: settings.daily_post_cap,
+        daily_token_budget: settings.daily_token_budget,
+        cron_configured: Boolean(
+          process.env.INNGEST_EVENT_KEY || process.env.INNGEST_SIGNING_KEY
+        ),
+      },
+      attribution,
     });
   } catch (err) {
     return NextResponse.json(

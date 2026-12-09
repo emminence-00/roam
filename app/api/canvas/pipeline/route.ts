@@ -6,8 +6,13 @@ import {
   getSettings,
   saveToolResult,
 } from "@/lib/db";
-import { analyzeAsset, generateCreatives } from "@/lib/creative/engine";
+import {
+  analyzeAsset,
+  extractSourceContextFromInstruction,
+  generateCreatives,
+} from "@/lib/creative/engine";
 import { formatForPlatform, renderCreativeAd } from "@/lib/creative/render";
+import { renderCreativeReel } from "@/lib/creative/video";
 import type { CanvasEvent, CanvasMessage, CanvasStep } from "@/lib/canvas/types";
 import type { SocialPlatform } from "@/lib/types";
 
@@ -119,22 +124,37 @@ export async function POST(req: Request) {
         );
 
         const settings = await getSettings();
+        const sourceContext = await extractSourceContextFromInstruction(
+          body.instruction
+        );
+        const enrichedInstruction = [
+          body.instruction?.trim(),
+          sourceContext
+            ? `Extracted reference from ${sourceContext.url} (${sourceContext.title}): ${sourceContext.summary.slice(0, 1200)}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
         let campaign = body.campaign_id
           ? await getCampaign(body.campaign_id)
           : null;
 
         if (!campaign) {
           const productName =
+            sourceContext?.title ||
             body.instruction?.trim() ||
             settings.brand_profile?.name ||
             "New product";
           campaign = await createCampaign({
-            name: campaignNameFrom(body.instruction ?? productName),
+            name: campaignNameFrom(
+              sourceContext?.title || body.instruction || productName
+            ),
             product_name: productName,
-            product_url: settings.brand_profile?.offer_url ?? null,
+            product_url: sourceContext?.url ?? settings.brand_profile?.offer_url ?? null,
             audience: settings.brand_profile?.audience ?? null,
             brand_voice: settings.brand_profile?.voice ?? null,
-            notes: body.instruction ?? null,
+            notes: enrichedInstruction || null,
           });
         }
 
@@ -192,7 +212,14 @@ export async function POST(req: Request) {
           "running"
         );
 
-        const platforms = choosePlatforms(asset?.kind ?? null);
+        const wantsReelVideo =
+          /\b(reel|video|short|shorts|tiktok|mp4)\b/i.test(
+            body.instruction ?? ""
+          );
+        const platforms =
+          asset?.kind === "video" || wantsReelVideo
+            ? (["instagram", "tiktok", "youtube"] as SocialPlatform[])
+            : choosePlatforms(asset?.kind ?? null);
         const variants = 2;
 
         const { creatives, tokensUsed } = await generateCreatives({
@@ -200,7 +227,9 @@ export async function POST(req: Request) {
           asset,
           platforms,
           variantsPerPlatform: variants,
-          extraNotes: body.instruction,
+          extraNotes: enrichedInstruction || body.instruction,
+          vision,
+          lockedStyle: vision?.suggested_style,
         });
 
         pushStep(
@@ -233,12 +262,35 @@ export async function POST(req: Request) {
             const productAsset =
               asset ?? (creative.asset_id ? await getAsset(creative.asset_id) : null);
 
-            const updated = await renderCreativeAd(
+            let updated = await renderCreativeAd(
               creative,
               campaign,
               productAsset,
-              formatForPlatform(creative.platform)
+              formatForPlatform(creative.platform),
+              vision?.suggested_style
             );
+
+            // Auto-produce an MP4 reel for YouTube Shorts or when the user asked for a video/reel.
+            if (
+              creative.platform === "youtube" ||
+              (wantsReelVideo && creative.variant === 1)
+            ) {
+              try {
+                const reel = await renderCreativeReel(
+                  updated,
+                  campaign,
+                  productAsset,
+                  {
+                    format:
+                      creative.platform === "youtube" ? "landscape" : "story",
+                    style: vision?.suggested_style,
+                  }
+                );
+                updated = reel.creative;
+              } catch {
+                // Video synthesis is additive; keep the rendered image usable.
+              }
+            }
 
             send({
               type: "block",

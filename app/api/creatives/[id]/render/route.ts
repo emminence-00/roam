@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAsset, getCampaign, getCreative } from "@/lib/db";
-import { AD_FORMATS, renderCreativeAd, type AdFormat } from "@/lib/creative/render";
+import {
+  AD_FORMATS,
+  AD_STYLES,
+  renderCreativeAd,
+  type AdFormat,
+} from "@/lib/creative/render";
+import type { AdStyle } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -15,13 +21,22 @@ export async function POST(
   const { id } = await params;
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-    const format = (body.format ?? "story") as AdFormat;
+    const format = (body.format ?? "portrait") as AdFormat;
     if (!AD_FORMATS[format]) {
       return NextResponse.json(
         { error: `format must be one of ${Object.keys(AD_FORMATS).join(", ")}` },
         { status: 400 }
       );
     }
+
+    const rawStyle = body.style ? String(body.style) : undefined;
+    if (rawStyle && !AD_STYLES[rawStyle as AdStyle]) {
+      return NextResponse.json(
+        { error: `style must be one of ${Object.keys(AD_STYLES).join(", ")}` },
+        { status: 400 }
+      );
+    }
+    const style = rawStyle as AdStyle | undefined;
 
     const creative = await getCreative(id);
     if (!creative) {
@@ -40,7 +55,8 @@ export async function POST(
       creative,
       campaign,
       productAsset,
-      format
+      format,
+      style
     );
 
     return NextResponse.json({ creative: updated });

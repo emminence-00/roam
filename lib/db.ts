@@ -162,6 +162,20 @@ export async function saveToolResult(
   });
 }
 
+/**
+ * The agent's activity feed.
+ *
+ * Every pipeline run, render, publish and metrics pull writes a row here, so
+ * this is the record of what the agent actually did.
+ */
+export async function listToolResults(limit = 25): Promise<ToolResult[]> {
+  const store = await getStore();
+  return store.list<ToolResult>("tool_results", {
+    order: [{ column: "created_at", ascending: false }],
+    limit,
+  });
+}
+
 /* ------------------------------------------------------------------- metrics */
 
 export async function saveAccountSnapshot(

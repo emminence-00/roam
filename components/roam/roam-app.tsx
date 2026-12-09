@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Moon, Settings as SettingsIcon, Sun } from "lucide-react";import { useTheme } from "next-themes";
+import { Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react";import { useTheme } from "next-themes";
+import { AgentAvatar } from "@/components/roam/agent-avatar";
 import { AgentCanvas } from "@/components/roam/agent-canvas";
+import { CampaignsPanel } from "@/components/roam/campaigns";
 import { DashboardPanel } from "@/components/roam/dashboard";
 import {
   ModelSettingsPanel,
@@ -25,7 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import type { ModelConfig, PublishingConfig, Settings } from "@/lib/types";
 import type { ModelDescriptor } from "@/lib/llm/catalog";
 
-type MainView = "agent" | "dashboard";
+type MainView = "agent" | "campaigns" | "dashboard";
 
 interface StoreInfoPayload {
   kind: "supabase" | "local";
@@ -53,6 +55,9 @@ export function RoamApp() {
   const [state, setState] = useState<RoamStatePayload | null>(null);
   const [view, setView] = useState<MainView>("agent");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** The campaign the canvas is currently working on. */
+  const [activeCampaignId, setActiveCampaignId] = useState<string | null>(null);
 
   // Settings form state
   const [nicheDraft, setNicheDraft] = useState("");
@@ -109,6 +114,18 @@ export function RoamApp() {
   useEffect(() => {
     if (settingsOpen) fetchModels();
   }, [settingsOpen, fetchModels]);
+
+  // ⌘K / Ctrl+K command palette (design.md §9).
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (state?.settings) {
@@ -171,13 +188,15 @@ export function RoamApp() {
       {/* Top bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3 md:px-5">
         <div className="flex min-w-0 items-center gap-3">
+          {/* One logo per theme. `sm:dark:` keeps the dark mark out of the
+              light theme and the favicon out of the desktop layout. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo-dark.svg"
             width={92}
             height={26}
             alt="roam"
-            className="hidden h-[26px] w-auto sm:block dark:block"
+            className="hidden h-[26px] w-auto sm:dark:block"
           />
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -187,19 +206,13 @@ export function RoamApp() {
             alt="roam"
             className="hidden h-[26px] w-auto sm:block dark:hidden"
           />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/favicon.svg"
-            width={22}
-            height={22}
-            alt="roam"
-            className="size-[22px] sm:hidden"
-          />
+          <AgentAvatar size={22} className="sm:hidden" />
 
           <nav className="flex items-center gap-1 rounded-md border border-border bg-background p-0.5">
             {(
               [
                 ["agent", "Agent"],
+                ["campaigns", "Campaigns"],
                 ["dashboard", "Results"],
               ] as Array<[MainView, string]>
             ).map(([id, label]) => (
@@ -210,7 +223,7 @@ export function RoamApp() {
                 className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
                   view === id
                     ? "bg-primary/15 text-primary"
-                    : "text-muted-foreground hover:text-muted"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 {label}
@@ -242,6 +255,17 @@ export function RoamApp() {
               onCheckedChange={toggleKillSwitch}
             />
           </div>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Command palette"
+            onClick={() => setPaletteOpen(true)}
+            className="hidden h-8 gap-1 px-2 font-mono text-[11px] text-muted-foreground sm:inline-flex"
+          >
+            <Search className="size-3.5" />
+            <span>⌘K</span>
+          </Button>
 
           <Button
             variant="ghost"
@@ -278,13 +302,96 @@ export function RoamApp() {
       {/* Surface */}
       {view === "agent" ? (
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <AgentCanvas />
+          <AgentCanvas
+            activeCampaignId={activeCampaignId}
+            onActiveCampaignChange={setActiveCampaignId}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onShowResults={() => setView("dashboard")}
+          />
+        </main>
+      ) : view === "campaigns" ? (
+        <main className="flex-1 overflow-y-auto px-4 py-5">
+          <CampaignsPanel
+            onOpenInCanvas={(campaignId) => {
+              setActiveCampaignId(campaignId);
+              setView("agent");
+            }}
+          />
         </main>
       ) : (
         <main className="flex-1 overflow-y-auto px-4 py-5">
           <DashboardPanel />
         </main>
       )}
+
+      {/* Command Palette (⌘K) */}
+      <Dialog open={paletteOpen} onOpenChange={setPaletteOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Quick actions</DialogTitle>
+            <DialogDescription>
+              Jump anywhere in Roam or trigger the autonomous loop.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-1.5">
+            {[
+              {
+                label: "New product on canvas",
+                shortcut: "Agent",
+                action: () => {
+                  setActiveCampaignId(null);
+                  setView("agent");
+                },
+              },
+              {
+                label: "View campaigns library",
+                shortcut: "Campaigns",
+                action: () => setView("campaigns"),
+              },
+              {
+                label: "Inspect live results & attribution",
+                shortcut: "Results",
+                action: () => setView("dashboard"),
+              },
+              {
+                label: "Configure models & social platforms",
+                shortcut: "Settings",
+                action: () => setSettingsOpen(true),
+              },
+              {
+                label:
+                  theme === "dark"
+                    ? "Switch to Field Notes (light theme)"
+                    : "Switch to Nightshift (dark theme)",
+                shortcut: "Theme",
+                action: () => setTheme(theme === "dark" ? "light" : "dark"),
+              },
+              {
+                label: settings?.kill_switch
+                  ? "Clear global kill switch"
+                  : "Enable global kill switch",
+                shortcut: "Safety",
+                action: () => void toggleKillSwitch(!settings?.kill_switch),
+              },
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => {
+                  setPaletteOpen(false);
+                  item.action();
+                }}
+                className="flex w-full items-center justify-between rounded-md border border-border bg-card px-3 py-2 text-left text-xs transition-colors hover:border-primary hover:bg-accent"
+              >
+                <span className="font-medium">{item.label}</span>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {item.shortcut}
+                </span>
+              </button>
+            ))}
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
 
       {/* Settings Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>

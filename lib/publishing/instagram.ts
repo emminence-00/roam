@@ -116,6 +116,20 @@ export async function fetchInstagramProfile(accessToken: string): Promise<{
   };
 }
 
+const INSTAGRAM_SUBCODE_MESSAGES: Record<string, string> = {
+  "2207004": "Image is too large (max 8 MB).",
+  "2207005": "Unsupported image format (Instagram accepts JPEG).",
+  "2207009": "Aspect ratio not supported (Instagram feed requires 4:5 to 1.91:1).",
+  "2207010": "Caption is too long (max 2,200 characters or 30 hashtags).",
+  "2207026": "Unsupported video format (Instagram accepts MP4 or MOV).",
+  "2207040": "Too many tags (max 20).",
+  "2207042": "Instagram daily publishing limit reached. Try again tomorrow.",
+  "2207050": "Instagram account is restricted or inactive.",
+  "2207051": "Instagram restricted this action to protect the community.",
+  "2207052": "Instagram could not download the media from the public URL.",
+  "2207057": "Thumbnail offset is outside the video duration.",
+};
+
 async function waitForContainer(
   accessToken: string,
   containerId: string
@@ -132,10 +146,14 @@ async function waitForContainer(
       { label: "Instagram", method: "GET" }
     );
 
-    if (data.status_code === "FINISHED") return;
+    if (data.status_code === "FINISHED" || data.status_code === "PUBLISHED") return;
     if (data.status_code === "ERROR" || data.status_code === "EXPIRED") {
+      const code = String(data.status ?? "").trim();
+      const friendly = INSTAGRAM_SUBCODE_MESSAGES[code];
       throw new Error(
-        `Instagram could not process the media: ${data.status ?? data.status_code}`
+        friendly
+          ? `Instagram (${code}): ${friendly}`
+          : `Instagram could not process the media: ${data.status ?? data.status_code}`
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -271,20 +289,36 @@ export async function getInstagramPostMetrics(params: {
     comments: Number(media.comments_count ?? 0),
   };
 
-  const insightMetrics = [
-    "views",
-    "likes",
-    "comments",
-    "shares",
-    "saved",
-    "impressions",
-    "reach",
-  ];
+  const isReel = media.media_product_type === "REELS";
+  const insightMetrics = isReel
+    ? [
+        "views",
+        "likes",
+        "comments",
+        "shares",
+        "saved",
+        "reach",
+        "total_interactions",
+        "ig_reels_avg_watch_time",
+        "ig_reels_video_view_total_time",
+      ]
+    : [
+        "views",
+        "likes",
+        "comments",
+        "shares",
+        "saved",
+        "impressions",
+        "reach",
+        "total_interactions",
+        "profile_visits",
+        "follows",
+      ];
 
-  type InsightRow = { name?: string; values?: Array<{ value?: number }> };
+  type InsightRow = { name?: string; values?: Array<{ value?: number }>; total_value?: { value?: number } };
   const applyInsights = (rows: InsightRow[] | undefined) => {
     for (const row of rows ?? []) {
-      const value = Number(row.values?.[0]?.value ?? 0);
+      const value = Number(row.values?.[0]?.value ?? row.total_value?.value ?? 0);
       if (row.name === "views" || row.name === "impressions") {
         metrics.views = Math.max(metrics.views ?? 0, value);
       }
@@ -293,6 +327,10 @@ export async function getInstagramPostMetrics(params: {
       if (row.name === "comments") metrics.comments = value;
       if (row.name === "shares") metrics.shares = value;
       if (row.name === "saved") metrics.saves = value;
+      // Instagram reports Reel average watch time in milliseconds; store seconds-normalized hold signal if > 0.
+      if (row.name === "ig_reels_avg_watch_time" && value > 0) {
+        metrics.hold_rate = Math.round((value / 1000) * 10) / 10;
+      }
     }
   };
 

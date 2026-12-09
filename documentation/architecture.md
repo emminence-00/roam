@@ -55,16 +55,25 @@ after it finishes.
 
 ### 3. Creative engine (`lib/creative/`)
 
-*   `engine.ts` — `analyzeAsset()` (vision) and `generateCreatives()` (copy).
+*   `engine.ts` — `analyzeAsset()` (vision + visual mood/style suggestion) and
+    `generateCreatives()` (framework-driven copy: PAS, AIDA, BAB, FAB, SLAY).
+*   `guard.ts` — outbound safety gate (`scanOutboundContent`,
+    `assertOutboundSafe`) blocking leaked secrets/paths and flagging AI
+    self-disclosure before publishing.
 *   `render.ts` — `renderAdImage()` and `renderCreativeAd()`, the shared
     render path used by the canvas, the render API and the background jobs.
-    Formats: story `1080x1920`, feed `1080x1080`, landscape `1280x720`.
-*   `publisher.ts` — `publishCreative()` publishes the rendered ad asset for
-    photos and the original footage for video, with UTM-tagged links;
-    `publishDueScheduledPosts()` is what the cron job calls.
+    Formats: story `1080x1920`, portrait `1080x1350` (4:5), feed `1080x1080`,
+    landscape `1280x720`; styles: `editorial`, `swiss`, `noir`, `bold`.
+*   `publisher.ts` — `publishCreative()` runs outbound guard + platform
+    validation, publishes the rendered ad asset for photos and the original
+    footage for video, with UTM-tagged links; `publishDueScheduledPosts()` is
+    what the cron job calls.
+*   `scoring.ts` — `buildAttributionReport()` scores live creatives and
+    frameworks (`measured` / `inferred` / `unknown`).
 *   `agent.ts` — `generateNextVariant()`: the learning loop. It reads the
-    measured numbers, finds the weak spot and writes a new variant, which
-    arrives as a draft and waits for the same one approval.
+    measured numbers and attribution report, finds the weak spot and writes a
+    challenger variant using an untested framework, which arrives as a draft
+    and waits for the same one approval.
 
 ### 4. LLM layer (`lib/llm/`)
 

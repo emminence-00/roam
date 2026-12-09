@@ -9,12 +9,18 @@ import {
   updateScheduledPost,
 } from "@/lib/db";
 import { localAssetPath, resolveAssetUrl } from "@/lib/assets/storage";
+import { assertOutboundSafe } from "@/lib/creative/guard";
 import {
   PLATFORM_META,
   publishMedia,
   validateAllowedPlatforms,
   type AllowedPlatform,
 } from "@/lib/publishing";
+import {
+  sanitizeSocialText,
+  sanitizeYouTubeTitle,
+  validateForPlatform,
+} from "@/lib/publishing/validator";
 import type {
   Asset,
   Campaign,
@@ -42,13 +48,13 @@ export interface PublishCreativeResult {
 
 function buildTitle(creative: Creative, platform: AllowedPlatform): string {
   if (platform === "youtube") {
-    return (
+    return sanitizeYouTubeTitle(
       creative.payload.youtube_title?.trim() ||
-      creative.payload.hook?.trim() ||
-      "Untitled video"
-    ).slice(0, 100);
+        creative.payload.hook?.trim() ||
+        "Untitled video"
+    );
   }
-  return (creative.payload.hook?.trim() || "Untitled post").slice(0, 2200);
+  return sanitizeSocialText(creative.payload.hook?.trim() || "Untitled post").slice(0, 2200);
 }
 
 function buildDescription(
@@ -57,19 +63,25 @@ function buildDescription(
   trackedUrl: string | null = null
 ): string {
   const hashtags = (creative.payload.hashtags ?? [])
+    .map((tag) => tag.trim())
+    .filter(Boolean)
     .map((tag) => (tag.startsWith("#") ? tag : `#${tag}`))
+    .slice(0, platform === "instagram" ? 30 : 12)
     .join(" ");
 
   if (platform === "youtube") {
-    const body =
+    const body = sanitizeSocialText(
       creative.payload.youtube_description?.trim() ||
-      creative.payload.caption?.trim() ||
-      "";
+        creative.payload.caption?.trim() ||
+        ""
+    );
     return [body, trackedUrl, hashtags].filter(Boolean).join("\n\n");
   }
 
-  const caption = creative.payload.caption?.trim() || "";
-  const cta = creative.payload.cta?.trim() ? `\n\n${creative.payload.cta.trim()}` : "";
+  const caption = sanitizeSocialText(creative.payload.caption?.trim() || "");
+  const cta = creative.payload.cta?.trim()
+    ? sanitizeSocialText(creative.payload.cta.trim())
+    : "";
   return [caption, cta, trackedUrl, hashtags].filter(Boolean).join("\n\n");
 }
 
@@ -83,12 +95,24 @@ function buildDescription(
  */
 async function resolvePublishableAsset(
   creative: Creative,
-  explicitAssetId?: string | null
+  explicitAssetId?: string | null,
+  platforms: AllowedPlatform[] = []
 ): Promise<Asset | null> {
   if (explicitAssetId) return getAsset(explicitAssetId);
 
   const originalId = creative.asset_id;
   const original = originalId ? await getAsset(originalId) : null;
+  const renderedVideoId = creative.payload.rendered_video_id;
+
+  // Prefer the generated MP4 reel when publishing to YouTube (video-only)
+  // or when the user generated a video reel for this creative.
+  if (typeof renderedVideoId === "string" && renderedVideoId) {
+    if (platforms.includes("youtube") || original?.kind !== "video") {
+      const reelAsset = await getAsset(renderedVideoId);
+      if (reelAsset) return reelAsset;
+    }
+  }
+
   if (!original) {
     const renderedId = creative.payload.rendered_asset_id;
     if (typeof renderedId === "string" && renderedId) {
@@ -137,6 +161,11 @@ export async function publishCreative(
 ): Promise<PublishCreativeResult> {
   const creative = await getCreative(creativeId);
   if (!creative) throw new Error(`Creative ${creativeId} not found.`);
+  if (creative.status !== "approved" && creative.status !== "published") {
+    throw new Error(
+      "This creative is still a draft. Approve it before publishing."
+    );
+  }
 
   const campaign = await getCampaign(creative.campaign_id);
   if (!campaign) throw new Error("Campaign not found for this creative.");
@@ -146,7 +175,11 @@ export async function publishCreative(
     options.platforms?.length ? options.platforms : [creative.platform]
   );
 
-  const asset = await resolvePublishableAsset(creative, options.assetId);
+  const asset = await resolvePublishableAsset(
+    creative,
+    options.assetId,
+    platforms
+  );
   if (!asset) {
     throw new Error(
       "This creative has no media attached. Upload a photo or video first, then generate the ad."
@@ -155,10 +188,43 @@ export async function publishCreative(
   const assetId = asset.id;
 
   const isVideo = asset.kind === "video";
-  if (platforms.includes("youtube") && !isVideo) {
-    throw new Error(
-      "YouTube only accepts video. Upload a video file for this creative or publish it to Instagram/TikTok."
-    );
+  const primaryPlatform = platforms[0];
+  const title = buildTitle(creative, primaryPlatform);
+  const trackedUrl = buildTrackedUrl(config, campaign, primaryPlatform);
+  const description = buildDescription(creative, primaryPlatform, trackedUrl);
+
+  // Fail-closed outbound leak scan (never publish leaked keys, tokens, or internal paths).
+  const guardWarnings = assertOutboundSafe(
+    [
+      title,
+      description,
+      creative.payload.hook,
+      creative.payload.caption,
+      creative.payload.youtube_title,
+      creative.payload.youtube_description,
+    ],
+    `${primaryPlatform} creative`
+  );
+
+  const preflightWarnings: string[] = guardWarnings.map((w) => w.hint);
+  for (const targetPlatform of platforms) {
+    const validation = validateForPlatform({
+      platform: targetPlatform,
+      title: buildTitle(creative, targetPlatform),
+      description: buildDescription(
+        creative,
+        targetPlatform,
+        buildTrackedUrl(config, campaign, targetPlatform)
+      ),
+      isVideo,
+      hashtags: creative.payload.hashtags ?? [],
+      width: asset.width,
+      height: asset.height,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.errors[0]);
+    }
+    preflightWarnings.push(...validation.warnings);
   }
 
   const scheduledAt = options.scheduledFor
@@ -196,12 +262,11 @@ export async function publishCreative(
   }
 
   const media = localAssetPath(asset.storage_path) ?? resolveAssetUrl(asset);
-  const trackedUrl = buildTrackedUrl(config, campaign, platforms[0]);
 
   const result = await publishMedia({
     platforms,
-    title: buildTitle(creative, platforms[0]),
-    description: buildDescription(creative, platforms[0], trackedUrl),
+    title,
+    description,
     media,
     isVideo,
     mimeType: asset.mime_type,
@@ -254,18 +319,19 @@ export async function publishCreative(
     payload: {
       ...creative.payload,
       publish_platforms: platforms,
-      publish_warnings: result.warnings,
+      publish_warnings: [...preflightWarnings, ...result.warnings],
       platform_posts: posts,
       platform_errors: failures,
     },
   });
 
+  const combinedWarnings = [...preflightWarnings, ...result.warnings];
   return {
     creative: updated,
     requestId: result.requestId,
     jobId: result.jobId,
     platforms,
-    warnings: result.warnings,
+    warnings: combinedWarnings,
     postUrls: succeeded
       .map((post) => post.url)
       .filter((url): url is string => Boolean(url)),

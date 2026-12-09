@@ -36,6 +36,12 @@ export interface ModelConfig {
 /** Publishing targets Roam can post to. */
 export type SocialPlatform = "instagram" | "tiktok" | "youtube";
 
+/** Named ad visual styles adapted from Easel's card-design system. */
+export type AdStyle = "editorial" | "swiss" | "noir" | "bold";
+
+/** Persuasion frameworks used to test distinct creative hypotheses. */
+export type CopyFramework = "PAS" | "AIDA" | "BAB" | "FAB" | "SLAY";
+
 export type TikTokPrivacyLevel =
   | "PUBLIC_TO_EVERYONE"
   | "MUTUAL_FOLLOW_FRIENDS"
@@ -130,6 +136,33 @@ export interface CreativePayload {
   thumbnail_text?: string;
   image_prompt?: string;
   why_it_works?: string;
+  /** Copywriting framework used (PAS, AIDA, BAB, FAB, SLAY). */
+  framework?: CopyFramework | string;
+  /** Hook pattern used (pattern-break, pain-agitate, specific-outcome, curiosity-gap, etc.). */
+  hook_formula?: string;
+  /** Visual design style locked for the batch or picked for this creative. */
+  visual_style?: AdStyle;
+  rendered_style?: AdStyle;
+  rendered_format?: string;
+  rendered_url?: string;
+  rendered_asset_id?: string;
+  /** Generated 9:16 or 16:9 MP4 video reel (Ken Burns + word-burst captions). */
+  rendered_video_id?: string;
+  rendered_video_url?: string;
+  rendered_video_format?: string;
+  rendered_video_duration?: number;
+  /** Delayed-reveal reel beats (inspired by reels-af). */
+  tease?: string;
+  reveal?: string;
+  payoff?: string;
+  accent_callout?: string;
+  angle_score?: {
+    novelty: number;
+    specificity: number;
+    hookability: number;
+    composite: number;
+  };
+  preflight_warnings?: string[];
   /** What the vision model saw in the uploaded media. */
   vision_notes?: string;
   [key: string]: unknown;

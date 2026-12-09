@@ -3,12 +3,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
+  Calendar,
   Check,
   Download,
   Eye,
+  Film,
   ImagePlus,
   Loader2,
   Paperclip,
+  RefreshCw,
   Rocket,
   Sparkles,
   Upload,
@@ -18,6 +21,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
+import { AgentAvatar, AgentLabel } from "@/components/roam/agent-avatar";
+import { HomeScreen } from "@/components/roam/home-screen";
 import type {
   CanvasBlock,
   CanvasEvent,
@@ -25,13 +30,50 @@ import type {
   CanvasStep,
   VisionNotes,
 } from "@/lib/canvas/types";
-import type { Asset, Campaign, Creative, SocialPlatform } from "@/lib/types";
+import type { AdStyle, Asset, Campaign, Creative, SocialPlatform } from "@/lib/types";
 
 const PLATFORM_LABEL: Record<SocialPlatform, string> = {
   instagram: "Instagram",
   tiktok: "TikTok",
   youtube: "YouTube",
 };
+
+const STYLE_OPTIONS: Array<{ id: AdStyle; label: string }> = [
+  { id: "editorial", label: "Editorial" },
+  { id: "swiss", label: "Swiss" },
+  { id: "noir", label: "Noir" },
+  { id: "bold", label: "Bold" },
+];
+
+const CAPTION_LIMIT: Record<SocialPlatform, number> = {
+  instagram: 2200,
+  tiktok: 2200,
+  youtube: 5000,
+};
+
+/** One-click jobs, so the agent rarely needs a typed brief. */
+const QUICK_PROMPTS = [
+  {
+    label: "Sharper hook",
+    instruction:
+      "Rewrite the hook so the first line stops the scroll. Keep the product and the offer, drop the setup.",
+  },
+  {
+    label: "Remix as 9:16 reel",
+    instruction:
+      "Create a 9:16 delayed-reveal video reel with tease, reveal, and loop-back payoff for Instagram, TikTok, and YouTube Shorts.",
+  },
+  {
+    label: "More variants",
+    instruction:
+      "Write two more variants with untested persuasion frameworks and explain which angle should win.",
+  },
+  {
+    label: "Shorter caption",
+    instruction:
+      "Rewrite the last caption to half the length. Keep the hook and the call to action.",
+  },
+];
 
 const STEP_ICON: Record<CanvasStep["status"], string> = {
   pending: "○",
@@ -52,7 +94,17 @@ function nowId() {
  * agent's job: it picks the platforms, writes the copy, renders the ad
  * images, and only stops to ask for approval before anything goes live.
  */
-export function AgentCanvas() {
+export function AgentCanvas({
+  activeCampaignId,
+  onActiveCampaignChange,
+  onOpenSettings,
+  onShowResults,
+}: {
+  activeCampaignId?: string | null;
+  onActiveCampaignChange?: (id: string | null) => void;
+  onOpenSettings?: () => void;
+  onShowResults?: () => void;
+}) {
   const [messages, setMessages] = useState<CanvasMessage[]>([]);
   const [instruction, setInstruction] = useState("");
   const [running, setRunning] = useState(false);
@@ -65,8 +117,11 @@ export function AgentCanvas() {
   const [activeCampaign, setActiveCampaign] = useState<Campaign | null>(null);
 
   const fileInput = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const runRef = useRef(0);
+  /** The campaign currently being loaded, used to drop stale responses. */
+  const campaignRequest = useRef<string | null>(null);
 
   const creatives = useMemo(() => {
     const out: Creative[] = [];
@@ -89,6 +144,91 @@ export function AgentCanvas() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages]);
+
+  // Press "/" anywhere outside an input to jump straight to the composer (design.md §9).
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      composerRef.current?.focus();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  /**
+   * Loading a campaign from the Campaigns tab.
+   *
+   * The thread is rebuilt from what the agent already produced, so the
+   * conversation continues where it left off instead of starting over.
+   *
+   * The request is guarded by a token rather than a cleanup flag: React
+   * runs effects twice in development, and a cleanup flag would throw away
+   * the result of the run that actually mattered.
+   */
+  useEffect(() => {
+    if (!activeCampaignId) return;
+    const requested = activeCampaignId;
+    campaignRequest.current = requested;
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/campaigns/${requested}`, {
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok || !data.campaign) return;
+        // A newer request came in while this one was in flight.
+        if (campaignRequest.current !== requested) return;
+
+        const campaign = data.campaign as Campaign;
+        const creatives = (data.creatives ?? []) as Creative[];
+
+        setActiveCampaign(campaign);
+        onActiveCampaignChange?.(campaign.id);
+
+        // Rebuild the thread: what the agent made, in one message.
+        setMessages([
+          {
+            id: `campaign-${campaign.id}`,
+            role: "agent",
+            createdAt: campaign.created_at,
+            blocks: [
+              {
+                kind: "text",
+                text:
+                  `Picking up ${campaign.product_name} again.` +
+                  (campaign.offer ? ` Offer: ${campaign.offer}.` : "") +
+                  (campaign.audience ? ` Audience: ${campaign.audience}.` : "") +
+                  (creatives.length
+                    ? ` I wrote ${creatives.length} ad${creatives.length === 1 ? "" : "s"} for it. Tell me what to change and I will rewrite them.`
+                    : ` There are no ads for it yet, so tell me what to change and I will write them.`),
+              },
+              ...creatives.map((creative) => ({
+                kind: "creative" as const,
+                creative,
+                campaign,
+              })),
+            ],
+          },
+        ]);
+      } catch {
+        // A campaign that cannot be loaded simply does not open.
+      }
+    })();
+    // Only react to a new selection, not to every canvas state change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCampaignId]);
 
   /* ------------------------------------------------------------- mutations */
 
@@ -189,10 +329,13 @@ export function AgentCanvas() {
     }
   }
 
-  async function runPipeline(options?: { asset?: Asset | null }) {
+  async function runPipeline(options?: {
+    asset?: Asset | null;
+    instruction?: string;
+  }) {
     if (running) return;
 
-    const userText = instruction.trim();
+    const userText = (options?.instruction ?? instruction).trim();
     let asset = options?.asset ?? attachment;
 
     if (asset) {
@@ -276,6 +419,7 @@ export function AgentCanvas() {
             const event = JSON.parse(payload) as CanvasEvent;
             if (event.type === "campaign" && event.campaign) {
               setActiveCampaign(event.campaign);
+              onActiveCampaignChange?.(event.campaign.id);
             }
             applyEvent(event);
           } catch {
@@ -317,13 +461,13 @@ export function AgentCanvas() {
     }
   }
 
-  async function renderAd(id: string, format: string) {
+  async function renderAd(id: string, format: string, style?: AdStyle) {
     setBusyCreative(`render-${id}`);
     try {
       const res = await fetch(`/api/creatives/${id}/render`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format }),
+        body: JSON.stringify({ format, ...(style ? { style } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -342,14 +486,48 @@ export function AgentCanvas() {
     }
   }
 
-  /** Publishes one creative and then pulls its live numbers. */
-  async function publishCreative(id: string) {
+  async function makeReelVideo(
+    id: string,
+    format: "story" | "landscape",
+    style?: AdStyle
+  ) {
+    setBusyCreative(`video-${id}`);
+    try {
+      const res = await fetch(`/api/creatives/${id}/video`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format, ...(style ? { style } : {}) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 404) {
+          removeCreative(id);
+          toast.error("That ad is no longer available. Generate it again.");
+          return;
+        }
+        throw new Error(data.error ?? "Video render failed");
+      }
+      replaceCreative(id, data.creative as Creative);
+      toast.success(
+        `Reel ready (${Math.round(Number(data.duration_sec ?? 13))}s MP4)`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Video render failed");
+    } finally {
+      setBusyCreative(null);
+    }
+  }
+
+  /** Publishes or schedules one creative, then pulls live numbers if published now. */
+  async function publishCreative(id: string, scheduledFor?: string | null) {
     setBusyCreative(`publish-${id}`);
     try {
       const res = await fetch(`/api/creatives/${id}/publish`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(
+          scheduledFor ? { scheduled_for: scheduledFor } : {}
+        ),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -361,12 +539,16 @@ export function AgentCanvas() {
         throw new Error(data.error ?? "Publishing failed");
       }
       replaceCreative(id, data.creative as Creative);
-      toast.success(
-        data.post_urls?.length
-          ? `Published to ${(data.platforms as string[]).join(", ")}`
-          : "Published"
-      );
-      void pullMetrics(id);
+      if (scheduledFor) {
+        toast.success("Scheduled for Roam Publisher");
+      } else {
+        toast.success(
+          data.post_urls?.length
+            ? `Published to ${(data.platforms as string[]).join(", ")}`
+            : "Published"
+        );
+        void pullMetrics(id);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Publishing failed");
     } finally {
@@ -545,40 +727,61 @@ export function AgentCanvas() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto flex w-full max-w-[880px] flex-col gap-6">
-          {messages.length === 0 && (
-            <div className="pt-10 text-center">
-              <h1 className="font-display text-3xl font-bold tracking-tight">
-                Drop a product. Roam does the rest.
-              </h1>
-              <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
-                Drop a photo of what you are selling. Roam picks the channels,
-                writes the ads, renders them, and asks once before anything
-                goes live.
-              </p>
-            </div>
-          )}
-
-          {messages.map((msg) => (
-            <CanvasBubble
-              key={msg.id}
-              message={msg}
-              busyCreative={busyCreative}
-              patchCreative={patchCreative}
-              renderAd={renderAd}
-              publishCreative={publishCreative}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragging(false);
+        }}
+        onDrop={handleDrop}
+        className="flex-1 overflow-y-auto px-4 py-6"
+      >
+        <div
+          className={`mx-auto w-full max-w-[1100px] ${
+            messages.length === 0 ? "flex min-h-full flex-col" : ""
+          }`}
+        >
+          {messages.length === 0 ? (
+            <HomeScreen
+              onChooseFile={() => fileInput.current?.click()}
+              onPrefillPrompt={(prompt) => {
+                setInstruction(prompt);
+                composerRef.current?.focus();
+              }}
+              onOpenCampaign={(id) => onActiveCampaignChange?.(id)}
+              onOpenSettings={() => onOpenSettings?.()}
+              onShowResults={() => onShowResults?.()}
             />
-          ))}
+          ) : (
+            <div className="mx-auto flex w-full max-w-[880px] flex-col gap-6">
+              {messages.map((msg) => (
+                <CanvasBubble
+                  key={msg.id}
+                  message={msg}
+                  busyCreative={busyCreative}
+                  patchCreative={patchCreative}
+                  renderAd={renderAd}
+                  makeReelVideo={makeReelVideo}
+                  publishCreative={publishCreative}
+                  onRemix={(creative) =>
+                    void runPipeline({
+                      instruction: `Remix the ${creative.platform} ad ("${creative.payload.hook}") using a fresh delayed-reveal hook and a different framework.`,
+                    })
+                  }
+                />
+              ))}
 
-          {running && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/favicon.svg" width={18} height={18} alt="roam" />
-              <span className="font-medium text-primary">
-                working
-                <span aria-hidden className="roam-cursor" />
-              </span>
+              {running && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <AgentAvatar size={18} />
+                  <span className="font-medium text-primary">
+                    working
+                    <span aria-hidden className="roam-cursor" />
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -594,7 +797,12 @@ export function AgentCanvas() {
               {publishable.length} ad{publishable.length === 1 ? "" : "s"} ready.
               Review them, then publish in one go.
             </p>
-            <Button size="sm" onClick={approveAndPublishAll} disabled={publishing}>
+            <Button
+              size="sm"
+              onClick={approveAndPublishAll}
+              disabled={publishing}
+              className="shadow-pixel"
+            >
               {publishing ? (
                 <Loader2 className="size-3.5 animate-spin" />
               ) : (
@@ -609,6 +817,27 @@ export function AgentCanvas() {
       {/* Composer */}
       <footer className="shrink-0 border-t border-border bg-card px-4 py-3">
         <div className="mx-auto w-full max-w-[880px]">
+          {/* Quick prompts: the agent should need as little typing as
+              possible, so the common jobs are one click away. They only
+              make sense once there is work to change. */}
+          {!running && !instruction.trim() && creatives.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt.label}
+                  type="button"
+                  onClick={() => {
+                    setInstruction(prompt.instruction);
+                    composerRef.current?.focus();
+                  }}
+                  className="rounded-full border border-border bg-background px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-primary hover:text-foreground"
+                >
+                  {prompt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {attachment && (
             <div className="mb-2 flex items-center gap-2 rounded-md border border-border bg-background p-2">
               {attachment.kind === "image" ? (
@@ -644,11 +873,16 @@ export function AgentCanvas() {
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
-            className={`rounded-md border bg-background transition-colors ${
-              dragging ? "border-primary bg-primary/5" : "border-border"
+            className={`rounded-md border bg-background transition-[border-color,box-shadow] ${
+              dragging
+                ? "border-primary bg-primary/5 ring-2 ring-primary/25"
+                : "border-border focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/25"
             }`}
           >
-            <Textarea
+            {/* The shell owns the border and the focus ring, so the field
+                itself never draws a second outline. */}
+            <textarea
+              ref={composerRef}
               rows={2}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
@@ -663,7 +897,7 @@ export function AgentCanvas() {
                   ? `Anything else about ${activeCampaign.product_name}?`
                   : "What are you selling? Drop a photo or type it."
               }
-              className="min-h-[64px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0"
+              className="block w-full min-h-[64px] resize-none bg-transparent px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
             />
             <div className="flex items-center justify-between gap-2 border-t border-border px-2 py-1.5">
               <input
@@ -696,7 +930,10 @@ export function AgentCanvas() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() => setActiveCampaign(null)}
+                    onClick={() => {
+                      setActiveCampaign(null);
+                      onActiveCampaignChange?.(null);
+                    }}
                     title="Start a new product"
                   >
                     <X className="size-3.5" />
@@ -736,13 +973,21 @@ function CanvasBubble({
   busyCreative,
   patchCreative,
   renderAd,
+  makeReelVideo,
   publishCreative,
+  onRemix,
 }: {
   message: CanvasMessage;
   busyCreative: string | null;
   patchCreative: (id: string, patch: Record<string, unknown>) => Promise<void>;
-  renderAd: (id: string, format: string) => Promise<void>;
-  publishCreative: (id: string) => Promise<void>;
+  renderAd: (id: string, format: string, style?: AdStyle) => Promise<void>;
+  makeReelVideo: (
+    id: string,
+    format: "story" | "landscape",
+    style?: AdStyle
+  ) => Promise<void>;
+  publishCreative: (id: string, scheduledFor?: string | null) => Promise<void>;
+  onRemix: (creative: Creative) => void;
 }) {
   const isUser = message.role === "user";
 
@@ -752,9 +997,8 @@ function CanvasBubble({
     >
       {!isUser && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/favicon.svg" width={18} height={18} alt="roam" />
-          <span className="font-medium text-foreground">roam</span>
+          <AgentAvatar size={18} />
+          <AgentLabel />
         </div>
       )}
 
@@ -766,7 +1010,9 @@ function CanvasBubble({
             busyCreative={busyCreative}
             patchCreative={patchCreative}
             renderAd={renderAd}
+            makeReelVideo={makeReelVideo}
             publishCreative={publishCreative}
+            onRemix={onRemix}
           />
         ))}
       </div>
@@ -779,13 +1025,21 @@ function CanvasBlockView({
   busyCreative,
   patchCreative,
   renderAd,
+  makeReelVideo,
   publishCreative,
+  onRemix,
 }: {
   block: CanvasBlock;
   busyCreative: string | null;
   patchCreative: (id: string, patch: Record<string, unknown>) => Promise<void>;
-  renderAd: (id: string, format: string) => Promise<void>;
-  publishCreative: (id: string) => Promise<void>;
+  renderAd: (id: string, format: string, style?: AdStyle) => Promise<void>;
+  makeReelVideo: (
+    id: string,
+    format: "story" | "landscape",
+    style?: AdStyle
+  ) => Promise<void>;
+  publishCreative: (id: string, scheduledFor?: string | null) => Promise<void>;
+  onRemix: (creative: Creative) => void;
 }) {
   switch (block.kind) {
     case "text":
@@ -827,7 +1081,9 @@ function CanvasBlockView({
           busyKey={busyCreative}
           onPatch={patchCreative}
           onRender={renderAd}
+          onMakeVideo={makeReelVideo}
           onPublish={publishCreative}
+          onRemix={onRemix}
         />
       );
 
@@ -873,6 +1129,9 @@ function StepTrail({ steps }: { steps: CanvasStep[] }) {
               }`}
             >
               {step.label}
+              {step.status === "running" && (
+                <span aria-hidden className="roam-cursor" />
+              )}
             </p>
             {step.detail && (
               <p className="text-[11px] leading-5 text-muted-foreground">
@@ -892,9 +1151,25 @@ function StepTrail({ steps }: { steps: CanvasStep[] }) {
 function VisionCard({ notes }: { notes: VisionNotes }) {
   return (
     <div className="rounded-md border border-border bg-card p-3 text-xs">
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-        What Roam saw
-      </p>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          What Roam saw
+        </p>
+        {(notes.visual_mood || notes.suggested_style) && (
+          <div className="flex items-center gap-1.5">
+            {notes.visual_mood && (
+              <span className="text-[11px] text-muted-foreground">
+                {notes.visual_mood}
+              </span>
+            )}
+            {notes.suggested_style && (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                style: {notes.suggested_style}
+              </Badge>
+            )}
+          </div>
+        )}
+      </div>
       <p className="leading-5">{notes.product_summary}</p>
 
       {notes.visible_features?.length > 0 && (
@@ -947,29 +1222,70 @@ function CreativeCard({
   busyKey,
   onPatch,
   onRender,
+  onMakeVideo,
   onPublish,
+  onRemix,
 }: {
   creative: Creative;
   campaign: Campaign | null;
   busyKey: string | null;
   onPatch: (id: string, patch: Record<string, unknown>) => Promise<void>;
-  onRender: (id: string, format: string) => Promise<void>;
-  onPublish: (id: string) => Promise<void>;
+  onRender: (id: string, format: string, style?: AdStyle) => Promise<void>;
+  onMakeVideo: (
+    id: string,
+    format: "story" | "landscape",
+    style?: AdStyle
+  ) => Promise<void>;
+  onPublish: (id: string, scheduledFor?: string | null) => Promise<void>;
+  onRemix: (creative: Creative) => void;
 }) {
   const rendered = creative.payload.rendered_url as string | undefined;
+  const renderedVideo = creative.payload.rendered_video_url as
+    | string
+    | undefined;
+  const [previewMode, setPreviewMode] = useState<"image" | "video">(
+    renderedVideo ? "video" : "image"
+  );
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduledFor, setScheduledFor] = useState("");
+  const activeFormat =
+    (creative.payload.rendered_format as string | undefined) ??
+    (creative.platform === "youtube"
+      ? "landscape"
+      : creative.platform === "tiktok"
+        ? "story"
+        : "portrait");
+  const activeStyle: AdStyle =
+    (creative.payload.rendered_style as AdStyle | undefined) ??
+    (creative.payload.visual_style as AdStyle | undefined) ??
+    "editorial";
   const isApproved = creative.status === "approved";
   const isPublished = creative.status === "published";
   const [hook, setHook] = useState(creative.payload.hook ?? "");
   const [caption, setCaption] = useState(creative.payload.caption ?? "");
+  const [youtubeTitle, setYoutubeTitle] = useState(
+    creative.payload.youtube_title ?? ""
+  );
+
+  useEffect(() => {
+    if (renderedVideo) setPreviewMode("video");
+  }, [renderedVideo]);
 
   useEffect(() => {
     setHook(creative.payload.hook ?? "");
     setCaption(creative.payload.caption ?? "");
-  }, [creative.id, creative.payload.hook, creative.payload.caption]);
+    setYoutubeTitle(creative.payload.youtube_title ?? "");
+  }, [
+    creative.id,
+    creative.payload.hook,
+    creative.payload.caption,
+    creative.payload.youtube_title,
+  ]);
 
   // Inline edits are debounced so every keystroke does not hit the API.
   const hookTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ytTitleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function commitHook(value: string) {
     setHook(value);
@@ -987,10 +1303,22 @@ function CreativeCard({
     }, 600);
   }
 
+  function commitYoutubeTitle(value: string) {
+    setYoutubeTitle(value);
+    if (ytTitleTimer.current) clearTimeout(ytTitleTimer.current);
+    ytTitleTimer.current = setTimeout(() => {
+      void onPatch(creative.id, { payload: { youtube_title: value } });
+    }, 600);
+  }
+
+  const captionLimit = CAPTION_LIMIT[creative.platform] ?? 2200;
+  const overLimit = caption.length > captionLimit;
+  const warnings = creative.payload.preflight_warnings ?? [];
+
   return (
     <article className="overflow-hidden rounded-md border border-border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="secondary" className="text-[10px]">
             {PLATFORM_LABEL[creative.platform]}
           </Badge>
@@ -1000,6 +1328,19 @@ function CreativeCard({
           >
             {creative.status}
           </Badge>
+          {creative.payload.framework && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {creative.payload.framework}
+            </Badge>
+          )}
+          {creative.payload.angle_score?.composite && (
+            <Badge
+              variant="outline"
+              className="border-inferred/40 bg-inferred/10 font-mono text-[10px] text-inferred"
+            >
+              score {creative.payload.angle_score.composite}/10
+            </Badge>
+          )}
           <span className="font-mono text-[10px] text-muted-foreground">
             v{creative.variant}
           </span>
@@ -1011,9 +1352,43 @@ function CreativeCard({
         )}
       </div>
 
-      <div className="grid gap-3 p-3 sm:grid-cols-[180px_1fr]">
-        <div>
-          {rendered ? (
+      <div className="grid gap-3 p-3 sm:grid-cols-[200px_1fr]">
+        <div className="space-y-2">
+          {renderedVideo && (
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={() => setPreviewMode("video")}
+                className={`flex-1 rounded border px-2 py-0.5 font-mono text-[10px] ${
+                  previewMode === "video"
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-border text-muted-foreground"
+                }`}
+              >
+                Reel MP4
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode("image")}
+                className={`flex-1 rounded border px-2 py-0.5 font-mono text-[10px] ${
+                  previewMode === "image"
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-border text-muted-foreground"
+                }`}
+              >
+                Ad PNG
+              </button>
+            </div>
+          )}
+
+          {previewMode === "video" && renderedVideo ? (
+            <video
+              src={renderedVideo}
+              controls
+              playsInline
+              className="w-full rounded border border-border bg-background"
+            />
+          ) : rendered ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={rendered}
@@ -1021,29 +1396,103 @@ function CreativeCard({
               className="w-full rounded border border-border"
             />
           ) : (
-            <div className="flex aspect-[9/16] items-center justify-center rounded border border-dashed border-border text-[11px] text-muted-foreground">
+            <div className="flex aspect-[4/5] items-center justify-center rounded border border-dashed border-border text-[11px] text-muted-foreground">
               no image yet
             </div>
           )}
+
+          {/* Style lock switcher */}
+          <div className="flex flex-wrap gap-1">
+            {STYLE_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                disabled={busyKey === `render-${creative.id}`}
+                onClick={() =>
+                  void onRender(creative.id, activeFormat, option.id)
+                }
+                className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+                  activeStyle === option.id
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="space-y-2">
+          {creative.platform === "youtube" && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                <span>YouTube title</span>
+                <span className="font-mono tabular-nums">
+                  {youtubeTitle.length}/100
+                </span>
+              </div>
+              <Input
+                value={youtubeTitle}
+                onChange={(e) => commitYoutubeTitle(e.target.value)}
+                className="h-8 text-xs font-medium"
+                placeholder="YouTube video title"
+              />
+            </div>
+          )}
+
           <Input
             value={hook}
             onChange={(e) => commitHook(e.target.value)}
             className="h-8 text-xs font-medium"
           />
-          <Textarea
-            rows={5}
-            value={caption}
-            onChange={(e) => commitCaption(e.target.value)}
-            className="text-xs"
-          />
+          <div className="space-y-1">
+            <Textarea
+              rows={5}
+              value={caption}
+              onChange={(e) => commitCaption(e.target.value)}
+              className="text-xs"
+            />
+            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+              <span>
+                {creative.payload.hook_formula
+                  ? `Hook: ${creative.payload.hook_formula}`
+                  : ""}
+              </span>
+              <span
+                className={`font-mono tabular-nums ${
+                  overLimit ? "text-destructive" : ""
+                }`}
+              >
+                {caption.length}/{captionLimit}
+              </span>
+            </div>
+          </div>
+
+          {(creative.payload.on_screen_text ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {(creative.payload.on_screen_text ?? []).map((line, index) => (
+                <Badge
+                  key={index}
+                  variant="outline"
+                  className="text-[10px] font-normal"
+                >
+                  {line}
+                </Badge>
+              ))}
+            </div>
+          )}
 
           {(creative.payload.hashtags ?? []).length > 0 && (
             <p className="text-[11px] text-muted-foreground">
               {(creative.payload.hashtags ?? []).join(" ")}
             </p>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="rounded border border-unknown/40 bg-unknown/10 px-2 py-1 text-[11px] text-unknown">
+              {warnings[0]}
+            </div>
           )}
 
           {creative.payload.why_it_works && (
@@ -1053,14 +1502,47 @@ function CreativeCard({
             </p>
           )}
 
-          {creative.payload.script ? (
+          {(creative.payload.script ||
+            creative.payload.tease ||
+            creative.payload.reveal ||
+            creative.payload.payoff) && (
             <details className="text-[11px] text-muted-foreground">
-              <summary className="cursor-pointer">Script</summary>
-              <pre className="mt-1 whitespace-pre-wrap font-sans">
-                {creative.payload.script}
-              </pre>
+              <summary className="cursor-pointer">
+                Reel beats &amp; script
+              </summary>
+              <div className="mt-1.5 space-y-1 rounded border border-border bg-muted/30 p-2">
+                {creative.payload.tease && (
+                  <p>
+                    <span className="font-mono text-[10px] uppercase text-primary">
+                      Tease:{" "}
+                    </span>
+                    {creative.payload.tease}
+                  </p>
+                )}
+                {creative.payload.reveal && (
+                  <p>
+                    <span className="font-mono text-[10px] uppercase text-primary">
+                      Reveal:{" "}
+                    </span>
+                    {creative.payload.reveal}
+                  </p>
+                )}
+                {creative.payload.payoff && (
+                  <p>
+                    <span className="font-mono text-[10px] uppercase text-primary">
+                      Payoff:{" "}
+                    </span>
+                    {creative.payload.payoff}
+                  </p>
+                )}
+                {creative.payload.script && (
+                  <pre className="whitespace-pre-wrap pt-1 font-sans">
+                    {creative.payload.script}
+                  </pre>
+                )}
+              </div>
             </details>
-          ) : null}
+          )}
         </div>
       </div>
 
@@ -1083,7 +1565,16 @@ function CreativeCard({
         <Button
           size="sm"
           variant="outline"
-          onClick={() => void onRender(creative.id, "story")}
+          onClick={() => void onRender(creative.id, "portrait", activeStyle)}
+          disabled={busyKey === `render-${creative.id}`}
+        >
+          <ImagePlus className="size-3.5" />
+          4:5
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => void onRender(creative.id, "story", activeStyle)}
           disabled={busyKey === `render-${creative.id}`}
         >
           <Wand2 className="size-3.5" />
@@ -1092,11 +1583,53 @@ function CreativeCard({
         <Button
           size="sm"
           variant="outline"
-          onClick={() => void onRender(creative.id, "feed")}
+          onClick={() => void onRender(creative.id, "feed", activeStyle)}
           disabled={busyKey === `render-${creative.id}`}
         >
           <ImagePlus className="size-3.5" />
           1:1
+        </Button>
+        {creative.platform === "youtube" && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void onRender(creative.id, "landscape", activeStyle)}
+            disabled={busyKey === `render-${creative.id}`}
+          >
+            <ImagePlus className="size-3.5" />
+            16:9
+          </Button>
+        )}
+
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            void onMakeVideo(
+              creative.id,
+              creative.platform === "youtube" ? "landscape" : "story",
+              activeStyle
+            )
+          }
+          disabled={busyKey === `video-${creative.id}`}
+          title="Render a 9:16 (or 16:9) MP4 video reel with Ken Burns motion and word-burst captions"
+        >
+          {busyKey === `video-${creative.id}` ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <Film className="size-3.5" />
+          )}
+          {creative.platform === "youtube" ? "Make 16:9 Short" : "Make 9:16 Reel"}
+        </Button>
+
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => onRemix(creative)}
+          title="Spin a fresh delayed-reveal challenger variant"
+        >
+          <RefreshCw className="size-3.5" />
+          Remix angle
         </Button>
 
         {isPublished ? (
@@ -1105,23 +1638,35 @@ function CreativeCard({
             live
           </span>
         ) : (
-          <Button
-            size="sm"
-            onClick={() => void onPublish(creative.id)}
-            disabled={!isApproved || busyKey === `publish-${creative.id}`}
-            title={
-              isApproved
-                ? "Publish this ad"
-                : "Approve the ad before publishing"
-            }
-          >
-            {busyKey === `publish-${creative.id}` ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <Upload className="size-3.5" />
-            )}
-            Publish
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setScheduleOpen((v) => !v)}
+              disabled={!isApproved || busyKey === `publish-${creative.id}`}
+              title="Schedule for Roam's 10-minute Publisher cron"
+            >
+              <Calendar className="size-3.5" />
+              Schedule
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => void onPublish(creative.id)}
+              disabled={!isApproved || busyKey === `publish-${creative.id}`}
+              title={
+                isApproved
+                  ? "Publish this ad"
+                  : "Approve the ad before publishing"
+              }
+            >
+              {busyKey === `publish-${creative.id}` ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
+              Publish
+            </Button>
+          </>
         )}
 
         {rendered && (
@@ -1132,6 +1677,17 @@ function CreativeCard({
           >
             <Download className="size-3.5" />
             PNG
+          </a>
+        )}
+
+        {renderedVideo && (
+          <a
+            href={renderedVideo}
+            download
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2 text-xs hover:bg-accent"
+          >
+            <Download className="size-3.5" />
+            MP4
           </a>
         )}
 
@@ -1146,6 +1702,31 @@ function CreativeCard({
           </a>
         )}
       </div>
+
+      {scheduleOpen && !isPublished && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-muted/30 px-3 py-2 text-xs">
+          <span className="text-[11px] text-muted-foreground">
+            Publish at:
+          </span>
+          <input
+            type="datetime-local"
+            value={scheduledFor}
+            onChange={(e) => setScheduledFor(e.target.value)}
+            className="h-8 rounded-md border border-border bg-card px-2 font-mono text-xs"
+          />
+          <Button
+            size="sm"
+            disabled={!scheduledFor || busyKey === `publish-${creative.id}`}
+            onClick={() => {
+              const iso = new Date(scheduledFor).toISOString();
+              setScheduleOpen(false);
+              void onPublish(creative.id, iso);
+            }}
+          >
+            Queue post
+          </Button>
+        </div>
+      )}
     </article>
   );
 }
