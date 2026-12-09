@@ -144,10 +144,12 @@ const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
   youtube: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
 };
 
-export async function getPlatformSetupStatus(): Promise<PlatformSetup[]> {
+export async function getPlatformSetupStatus(
+  baseUrl?: string
+): Promise<PlatformSetup[]> {
   return Promise.all(
     ALLOWED_PLATFORMS.map(async (platform) => {
-      const credentials = await resolvePlatformCredentials(platform);
+      const credentials = await resolvePlatformCredentials(platform, baseUrl);
       return {
         platform,
         configured: credentials.configured,
@@ -229,12 +231,13 @@ export interface ConnectionLink {
 
 async function safeRedirect(
   value: string | undefined,
-  platform: AllowedPlatform
+  platform: AllowedPlatform,
+  appBaseUrl?: string
 ): Promise<string> {
-  const base = await resolveAppBaseUrl();
-  const fallback = `${base}/?connected=${platform}`;
+  const base = await resolveAppBaseUrl(appBaseUrl);
+  const fallback = base ? `${base}/?connected=${platform}` : `/?connected=${platform}`;
   if (!value) return fallback;
-  if (value.startsWith("/")) return `${base}${value}`;
+  if (value.startsWith("/")) return base ? `${base}${value}` : value;
   try {
     if (base && new URL(value).origin === new URL(base).origin) return value;
   } catch {
@@ -246,30 +249,32 @@ async function safeRedirect(
 /** Builds the provider's OAuth consent URL. Roam stores the tokens itself. */
 export async function startPlatformConnection(
   platform: AllowedPlatform,
-  redirectUrl?: string
+  redirectUrl?: string,
+  appBaseUrl?: string
 ): Promise<ConnectionLink> {
-  const credentials = await resolvePlatformCredentials(platform);
+  const credentials = await resolvePlatformCredentials(platform, appBaseUrl);
   if (!credentials.configured) {
-    throw new Error(
-      `${PLATFORM_META[platform].label} is not configured yet. Add its ${credentials.missing.join(
-        " and "
-      )} in Settings → Platforms.`
-    );
+    const missing = credentials.missing.filter((m) => m !== "Public app URL");
+    const hint =
+      missing.length > 0
+        ? `Add its ${missing.join(" and ")} in Settings → Platforms.`
+        : "Finish the app setup in Settings → Platforms.";
+    throw new Error(`${PLATFORM_META[platform].label} is not ready to connect. ${hint}`);
   }
 
   const state = signState({
     platform,
-    redirect: await safeRedirect(redirectUrl, platform),
+    redirect: await safeRedirect(redirectUrl, platform, appBaseUrl),
     nonce: crypto.randomUUID(),
     exp: Date.now() + 15 * 60 * 1000,
   });
 
   const url =
     platform === "instagram"
-      ? await instagramAuthorizeUrl(state)
+      ? await instagramAuthorizeUrl(state, credentials)
       : platform === "tiktok"
-        ? await tiktokAuthorizeUrl(state)
-        : await youtubeAuthorizeUrl(state);
+        ? await tiktokAuthorizeUrl(state, credentials)
+        : await youtubeAuthorizeUrl(state, credentials);
 
   return { url, expiresIn: 900, isConnectPage: false };
 }

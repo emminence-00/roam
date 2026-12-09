@@ -115,6 +115,34 @@ export function RoamApp() {
     if (settingsOpen) fetchModels();
   }, [settingsOpen, fetchModels]);
 
+  // Handle OAuth return (?connected=... / ?connection_error=...) and refresh state.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const connected = params.get("connected");
+    const handle = params.get("handle");
+    const connectionError = params.get("connection_error");
+    if (!connected && !connectionError) return;
+
+    if (connected) {
+      const label = connected.charAt(0).toUpperCase() + connected.slice(1);
+      toast.success(
+        handle ? `${label} connected as @${handle}.` : `${label} connected.`
+      );
+      setSettingsOpen(true);
+      void fetchState();
+    } else if (connectionError) {
+      toast.error(connectionError);
+      setSettingsOpen(true);
+    }
+
+    params.delete("connected");
+    params.delete("handle");
+    params.delete("connection_error");
+    const next = params.toString();
+    const url = `${window.location.pathname}${next ? `?${next}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", url);
+  }, [fetchState]);
+
   // ⌘K / Ctrl+K command palette (design.md §9).
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {

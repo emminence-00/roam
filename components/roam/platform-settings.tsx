@@ -157,6 +157,19 @@ export function PlatformSettingsPanel({
     Record<string, { clientId: string; clientSecret: string }>
   >({});
 
+  useEffect(() => {
+    if (!data?.platforms) return;
+    setSetupOpen((current) => {
+      const next = { ...current };
+      for (const platform of data.platforms) {
+        if (next[platform.id] === undefined) {
+          next[platform.id] = !platform.connected && platform.setup?.configured === false;
+        }
+      }
+      return next;
+    });
+  }, [data]);
+
   const effective: PublishingConfig = { ...DEFAULT_CONFIG, ...(config ?? {}) };
 
   const load = useCallback(async () => {
@@ -191,17 +204,12 @@ export function PlatformSettingsPanel({
       });
       const payload = await res.json();
       if (!res.ok) throw new Error(payload.error ?? "Could not start connection");
-      window.open(payload.url, "_blank", "noopener,noreferrer");
-      toast.success(
-        payload.is_connect_page
-          ? "Connect page opened. Pick the account there."
-          : "Authorize in the opened tab, then refresh."
-      );
+      // OAuth works best as a same-tab redirect (avoids popup blockers and lost state).
+      window.location.assign(payload.url);
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Could not start connection"
       );
-    } finally {
       setBusy(null);
     }
   }

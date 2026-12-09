@@ -6,6 +6,20 @@ import {
 import { verifyState } from "@/lib/publishing/crypto";
 import { resolveAppBaseUrl } from "@/lib/publishing/config";
 
+function requestAppBaseUrl(req: Request): string {
+  const forwardedProto = req.headers.get("x-forwarded-proto");
+  const forwardedHost = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  if (forwardedHost) {
+    const proto = forwardedProto?.split(",")[0]?.trim() || "https";
+    return `${proto}://${forwardedHost.split(",")[0]?.trim()}`;
+  }
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return "";
+  }
+}
+
 export const dynamic = "force-dynamic";
 
 function redirectWith(base: string, params: Record<string, string>): string {
@@ -34,7 +48,7 @@ export async function GET(req: Request) {
   const platform = payload && isAllowedPlatform(payload.platform)
     ? payload.platform
     : null;
-  const fallback = `${await resolveAppBaseUrl()}/`;
+  const fallback = `${(await resolveAppBaseUrl(requestAppBaseUrl(req))) || new URL(req.url).origin}/`;
   const destination = payload?.redirect ?? fallback;
 
   if (oauthError) {

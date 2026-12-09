@@ -1,5 +1,5 @@
 import type { DecryptedConnection } from "./connections";
-import { resolvePlatformCredentials } from "./config";
+import { resolvePlatformCredentials, type PlatformCredentials } from "./config";
 import { jsonFetch, urlencoded, withQuery } from "./http";
 import { publishableMediaUrl } from "./media";
 
@@ -22,11 +22,14 @@ export interface InstagramTokenResponse {
   expiresIn: number | null;
 }
 
-export async function instagramAuthorizeUrl(state: string): Promise<string> {
-  const credentials = await resolvePlatformCredentials("instagram");
+export async function instagramAuthorizeUrl(
+  state: string,
+  credentials?: PlatformCredentials
+): Promise<string> {
+  const resolved = credentials ?? (await resolvePlatformCredentials("instagram"));
   const params = new URLSearchParams({
-    client_id: credentials.clientId,
-    redirect_uri: credentials.redirectUri,
+    client_id: resolved.clientId,
+    redirect_uri: resolved.redirectUri,
     response_type: "code",
     scope: INSTAGRAM_SCOPES.join(","),
     state,

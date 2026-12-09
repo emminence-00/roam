@@ -1,6 +1,6 @@
 import type { YouTubePrivacyStatus } from "@/lib/types";
 import type { DecryptedConnection } from "./connections";
-import { resolvePlatformCredentials } from "./config";
+import { resolvePlatformCredentials, type PlatformCredentials } from "./config";
 import { jsonFetch, readMediaBytes, urlencoded, withQuery } from "./http";
 import { sanitizeYouTubeTitle, truncateUtf8Bytes } from "./validator";
 
@@ -20,11 +20,14 @@ export interface GoogleTokenResponse {
   expiresIn: number | null;
 }
 
-export async function youtubeAuthorizeUrl(state: string): Promise<string> {
-  const credentials = await resolvePlatformCredentials("youtube");
+export async function youtubeAuthorizeUrl(
+  state: string,
+  credentials?: PlatformCredentials
+): Promise<string> {
+  const resolved = credentials ?? (await resolvePlatformCredentials("youtube"));
   const params = new URLSearchParams({
-    client_id: credentials.clientId,
-    redirect_uri: credentials.redirectUri,
+    client_id: resolved.clientId,
+    redirect_uri: resolved.redirectUri,
     response_type: "code",
     scope: YOUTUBE_SCOPES.join(" "),
     access_type: "offline",

@@ -1,6 +1,6 @@
 import type { TikTokPrivacyLevel } from "@/lib/types";
 import type { DecryptedConnection } from "./connections";
-import { resolvePlatformCredentials } from "./config";
+import { resolvePlatformCredentials, type PlatformCredentials } from "./config";
 import { jsonFetch, readMediaBytes, urlencoded, withQuery } from "./http";
 import { publishableMediaUrl } from "./media";
 
@@ -26,11 +26,14 @@ export interface TikTokTokenResponse {
   refreshExpiresIn: number | null;
 }
 
-export async function tiktokAuthorizeUrl(state: string): Promise<string> {
-  const credentials = await resolvePlatformCredentials("tiktok");
+export async function tiktokAuthorizeUrl(
+  state: string,
+  credentials?: PlatformCredentials
+): Promise<string> {
+  const resolved = credentials ?? (await resolvePlatformCredentials("tiktok"));
   const params = new URLSearchParams({
-    client_key: credentials.clientId,
-    redirect_uri: credentials.redirectUri,
+    client_key: resolved.clientId,
+    redirect_uri: resolved.redirectUri,
     response_type: "code",
     scope: TIKTOK_SCOPES.join(","),
     state,

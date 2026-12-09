@@ -19,9 +19,10 @@ export function appBaseUrl(): string {
 
 /**
  * Public base URL of the running app. The value saved in Settings → Platforms
- * wins, so an end user never has to edit `.env.local`.
+ * wins, then env vars, then a request-derived origin as a last-resort fallback
+ * so local dev works without manual URL configuration.
  */
-export async function resolveAppBaseUrl(): Promise<string> {
+export async function resolveAppBaseUrl(requestOrigin?: string): Promise<string> {
   try {
     const config = await getPublishingConfig();
     const saved = (config.app_url ?? "").trim().replace(/\/+$/, "");
@@ -29,11 +30,14 @@ export async function resolveAppBaseUrl(): Promise<string> {
   } catch {
     // Settings are unavailable; fall back to the environment.
   }
-  return envAppBaseUrl();
+  const env = envAppBaseUrl();
+  if (env) return env;
+  return (requestOrigin ?? "").trim().replace(/\/+$/, "");
 }
 
 export function redirectUriFor(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}${OAUTH_CALLBACK_PATH}`;
+  const base = baseUrl.replace(/\/+$/, "");
+  return base ? `${base}${OAUTH_CALLBACK_PATH}` : OAUTH_CALLBACK_PATH;
 }
 
 export function oauthRedirectUri(): string {
@@ -68,10 +72,11 @@ export const REQUIRED_ENV = ENV_NAMES;
  * (table `publishing_apps`) take precedence over `.env.local`.
  */
 export async function resolvePlatformCredentials(
-  platform: SocialPlatform
+  platform: SocialPlatform,
+  baseUrlOverride?: string
 ): Promise<PlatformCredentials> {
   const names = ENV_NAMES[platform];
-  const baseUrl = await resolveAppBaseUrl();
+  const baseUrl = await resolveAppBaseUrl(baseUrlOverride);
 
   let storedClientId = "";
   let storedSecret = "";
