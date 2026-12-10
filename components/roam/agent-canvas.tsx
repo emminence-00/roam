@@ -379,7 +379,7 @@ export function AgentCanvas({
     runningRef.current = true;
 
     const userText = (options?.instruction ?? instruction).trim();
-    let assets = options?.assets ?? (options?.asset ? [options.asset] : attachment ? [attachment] : []);
+    const assets = options?.assets ?? (options?.asset ? [options.asset] : attachment ? [attachment] : []);
     let asset: Asset | null = assets[0] ?? null;
 
     if (asset) {
