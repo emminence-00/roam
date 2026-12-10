@@ -178,6 +178,9 @@ Roam uses **Login Kit** for OAuth and the **Content Posting API** for publishing
    https://roam.example.com/api/platforms/callback
    ```
 
+   Register this exact URL as the Login Kit redirect URI. It is also shown in
+   Settings → Platforms for the app's current public URL.
+
 5. Request these scopes:
 
    - `user.info.basic`, `user.info.profile`, `user.info.stats`
@@ -210,6 +213,19 @@ is used when the requested level is unavailable.
 - `DIRECT_POST` — publishes immediately.
 - `MEDIA_UPLOAD` — uploads into the creator's TikTok inbox/drafts. The user
   finishes the post in the TikTok app.
+
+### TikTok webhooks
+
+If you enable TikTok webhooks for the app, register this HTTPS callback URL in
+the TikTok Developer Portal:
+
+```
+https://roam.example.com/api/platforms/webhook/tiktok
+```
+
+TikTok sends event notifications as POST requests. Roam validates that the body
+is JSON, logs the event type without logging the payload, and returns HTTP 200
+to acknowledge delivery.
 
 ---
 
