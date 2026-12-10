@@ -105,7 +105,7 @@ export function AgentCanvas({
 }: {
   activeCampaignId?: string | null;
   onActiveCampaignChange?: (id: string | null) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: "platforms") => void;
   onShowResults?: () => void;
 }) {
   const [messages, setMessages] = useState<CanvasMessage[]>([]);
@@ -820,7 +820,7 @@ export function AgentCanvas({
                 composerRef.current?.focus();
               }}
               onOpenCampaign={(id) => onActiveCampaignChange?.(id)}
-              onOpenSettings={() => onOpenSettings?.()}
+              onOpenSettings={(tab) => onOpenSettings?.(tab)}
               onShowResults={() => onShowResults?.()}
             />
           ) : (

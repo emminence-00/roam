@@ -15,7 +15,7 @@ import {
   type AllowedPlatform,
 } from "@/lib/publishing";
 import { encryptSecret } from "@/lib/publishing/crypto";
-import { resolveAppBaseUrl } from "@/lib/publishing/config";
+import { clientIdProblem, resolveAppBaseUrl } from "@/lib/publishing/config";
 
 function requestAppBaseUrl(req: Request): string {
   const forwardedProto = req.headers.get("x-forwarded-proto");
@@ -170,6 +170,11 @@ export async function POST(req: Request) {
           { error: "Enter the app's client id first." },
           { status: 400 }
         );
+      }
+
+      const problem = clientIdProblem(platform, clientId);
+      if (problem) {
+        return NextResponse.json({ error: problem }, { status: 400 });
       }
 
       const existing = await getPublishingApp(platform);

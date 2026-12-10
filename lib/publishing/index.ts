@@ -44,6 +44,10 @@ import {
   publishToYouTube,
   youtubeAuthorizeUrl,
 } from "./youtube";
+import {
+  instagramWebhookUrl,
+  isWebhookVerifyTokenConfigured,
+} from "./webhook";
 
 export const ALLOWED_PLATFORMS = ["instagram", "tiktok", "youtube"] as const;
 export type AllowedPlatform = (typeof ALLOWED_PLATFORMS)[number];
@@ -136,6 +140,12 @@ export interface PlatformSetup {
   /** Shown read-only in the UI so the user can recognise the app. */
   clientId: string;
   hasSecret: boolean;
+  /** Why the stored client id cannot be used (placeholder, wrong format...). */
+  problem: string | null;
+  /** Webhook callback Meta verifies (Instagram only; null elsewhere). */
+  webhookUrl: string | null;
+  /** True when INSTAGRAM_WEBHOOK_VERIFY_TOKEN is set on the server. */
+  webhookVerifyTokenConfigured: boolean;
 }
 
 const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
@@ -147,6 +157,7 @@ const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
 export async function getPlatformSetupStatus(
   baseUrl?: string
 ): Promise<PlatformSetup[]> {
+  const appBaseUrl = await resolveAppBaseUrl(baseUrl);
   return Promise.all(
     ALLOWED_PLATFORMS.map(async (platform) => {
       const credentials = await resolvePlatformCredentials(platform, baseUrl);
@@ -159,6 +170,10 @@ export async function getPlatformSetupStatus(
         source: credentials.source,
         clientId: credentials.clientId,
         hasSecret: credentials.hasSecret,
+        problem: credentials.problem,
+        webhookUrl:
+          platform === "instagram" ? instagramWebhookUrl(appBaseUrl) : null,
+        webhookVerifyTokenConfigured: isWebhookVerifyTokenConfigured(),
       };
     })
   );
@@ -254,12 +269,18 @@ export async function startPlatformConnection(
 ): Promise<ConnectionLink> {
   const credentials = await resolvePlatformCredentials(platform, appBaseUrl);
   if (!credentials.configured) {
+    const label = PLATFORM_META[platform].label;
+    if (credentials.problem) {
+      throw new Error(
+        `${label} cannot connect yet. ${credentials.problem} Open App setup in Settings → Platforms to replace it.`
+      );
+    }
     const missing = credentials.missing.filter((m) => m !== "Public app URL");
     const hint =
       missing.length > 0
         ? `Add its ${missing.join(" and ")} in Settings → Platforms.`
         : "Finish the app setup in Settings → Platforms.";
-    throw new Error(`${PLATFORM_META[platform].label} is not ready to connect. ${hint}`);
+    throw new Error(`${label} is not ready to connect. ${hint}`);
   }
 
   const state = signState({

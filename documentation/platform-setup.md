@@ -24,6 +24,16 @@ Browser ──POST /api/platforms──▶ Roam (Next.js)
         Instagram Graph API · TikTok Content Posting API · YouTube Data API
 ```
 
+Meta also calls the app directly when an Instagram event fires:
+
+```
+Meta ──GET /api/platforms/webhook/instagram?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…
+      ◀── 200 + the raw challenge   ← this is what lets Meta save the callback URL
+
+Meta ──POST /api/platforms/webhook/instagram  + X-Hub-Signature-256
+      ◀── 200 EVENT_RECEIVED          ← payload verified with the Instagram App secret
+```
+
 The relevant code lives in `lib/publishing/`:
 
 | File | Responsibility |
@@ -97,7 +107,8 @@ which does not require a Facebook Page.
 
 1. Open <https://developers.facebook.com/apps> and create an app.
 2. Add the **Instagram** product → **API setup with Instagram login**.
-3. Copy the **Instagram App ID** and **Instagram App Secret** into:
+3. Open **Business login settings** and copy the **Instagram App ID** and
+   **Instagram App Secret** into:
 
    ```env
    INSTAGRAM_APP_ID=...
@@ -105,6 +116,10 @@ which does not require a Facebook Page.
    # optional, defaults to v23.0
    INSTAGRAM_GRAPH_VERSION=v23.0
    ```
+
+   The **Instagram App ID** is the 15–16 digit number shown on that screen. It
+   is **not** the Meta App ID at the top of the dashboard and **not** the
+   `123456789012345` sample from Meta's docs — Instagram rejects both.
 
 4. Under **Business login settings**, add the redirect URI:
 
@@ -343,6 +358,8 @@ writing zeros.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Instagram opens a login/error page instead of the consent screen | The saved Instagram App ID is the docs sample (`123456789012345`) or the Meta App ID instead of the Instagram App ID | Settings → Platforms → Instagram → **App setup**, paste the 15–16 digit **Instagram App ID** from **Business login settings**, then save. Roam now blocks Connect and flags the invalid ID |
+| Instagram says the account is not allowed | The app is in Development mode and the account is not an app tester | Add the account under **App roles → Instagram testers**, or switch the app to Live after App Review |
 | Instagram shows **URL not found** / `redirect_uri` mismatch | The redirect URI sent by the app is not registered on the Meta app. Usually a `localhost` app URL saved during local development is still being used on a deployed host | In Settings → Platforms click **Use this URL**, save, and register `https://<your-domain>/api/platforms/callback` in the Meta app. Keep the localhost URI registered too for local dev |
 | `redirect_uri_mismatch` | The URI in the provider console differs from `NEXT_PUBLIC_APP_URL/api/platforms/callback` | Register the exact URI, including scheme and trailing path |
 | `The connection request expired or was tampered with` | OAuth state older than 15 minutes or `ROAM_TOKEN_SECRET` changed | Retry the connection |

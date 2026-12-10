@@ -99,7 +99,7 @@ export function HomeScreen({
   onChooseFile: () => void;
   onPrefillPrompt?: (prompt: string) => void;
   onOpenCampaign?: (campaignId: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: "platforms") => void;
   onShowResults: () => void;
 }) {
   const [home, setHome] = useState<HomePayload | null>(null);
@@ -217,7 +217,7 @@ export function HomeScreen({
           </Button>
         )}
         {missing.length > 0 && (
-          <Button variant="outline" onClick={onOpenSettings}>
+          <Button variant="outline" onClick={() => onOpenSettings("platforms")}>
             Connect {missing[0].label}
           </Button>
         )}

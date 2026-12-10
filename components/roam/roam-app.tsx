@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
   BrandProfile,
   ModelConfig,
@@ -35,6 +36,7 @@ import type {
 import type { ModelDescriptor } from "@/lib/llm/catalog";
 
 type MainView = "agent" | "campaigns" | "dashboard";
+type SettingsTab = "brand" | "platforms" | "models" | "limits";
 
 interface StoreInfoPayload {
   kind: "supabase" | "local";
@@ -62,6 +64,7 @@ export function RoamApp() {
   const [state, setState] = useState<RoamStatePayload | null>(null);
   const [view, setView] = useState<MainView>("agent");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("brand");
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** The campaign the canvas is currently working on. */
   const [activeCampaignId, setActiveCampaignId] = useState<string | null>(null);
@@ -136,10 +139,12 @@ export function RoamApp() {
       toast.success(
         handle ? `${label} connected as @${handle}.` : `${label} connected.`
       );
+      setSettingsTab("platforms");
       setSettingsOpen(true);
       void fetchState();
     } else if (connectionError) {
       toast.error(connectionError);
+      setSettingsTab("platforms");
       setSettingsOpen(true);
     }
 
@@ -343,7 +348,10 @@ export function RoamApp() {
           <AgentCanvas
             activeCampaignId={activeCampaignId}
             onActiveCampaignChange={setActiveCampaignId}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={(tab) => {
+              setSettingsTab(tab ?? "brand");
+              setSettingsOpen(true);
+            }}
             onShowResults={() => setView("dashboard")}
           />
         </main>
@@ -433,83 +441,117 @@ export function RoamApp() {
 
       {/* Settings Dialog */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>Roam settings</DialogTitle>
             <DialogDescription>
-              Models, publishing connections and safety limits.
+              Your brand voice, publishing connections, models and safety
+              limits — one tab each.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={saveSettingsForm} className="flex min-h-0 flex-1 flex-col">
-            <DialogBody className="space-y-3 text-sm">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground">
-                  Niche
-                </label>
-                <Input
-                  value={nicheDraft}
-                  onChange={(e) => setNicheDraft(e.target.value)}
-                />
-              </div>
-              <BrandBrainPanel
-                profile={brandProfileDraft}
-                onChange={setBrandProfileDraft}
-              />
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Autonomy (1-3)
-                  </label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={3}
-                    value={autonomyDraft}
-                    onChange={(e) =>
-                      setAutonomyDraft(
-                        Math.min(3, Math.max(1, Number(e.target.value))) as
-                          | 1
-                          | 2
-                          | 3
-                      )
-                    }
+            <DialogBody className="text-sm">
+              <Tabs
+                value={settingsTab}
+                onValueChange={(value) => setSettingsTab(value as SettingsTab)}
+                className="space-y-3"
+              >
+                <TabsList className="w-full justify-start overflow-x-auto">
+                  <TabsTrigger value="brand">Brand</TabsTrigger>
+                  <TabsTrigger value="platforms">Platforms</TabsTrigger>
+                  <TabsTrigger value="models">Models</TabsTrigger>
+                  <TabsTrigger value="limits">Safety &amp; limits</TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="brand" className="space-y-3 outline-none">
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Niche
+                    </label>
+                    <Input
+                      value={nicheDraft}
+                      onChange={(e) => setNicheDraft(e.target.value)}
+                      placeholder="e.g. specialty coffee for home brewers"
+                    />
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      The corner of the world this account talks about.
+                    </p>
+                  </div>
+                  <BrandBrainPanel
+                    profile={brandProfileDraft}
+                    onChange={setBrandProfileDraft}
                   />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Daily post cap
-                  </label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={capDraft}
-                    onChange={(e) => setCapDraft(Number(e.target.value))}
+                </TabsContent>
+
+                <TabsContent value="platforms" className="outline-none">
+                  <PlatformSettingsPanel
+                    config={publishingConfigDraft}
+                    onChange={setPublishingConfigDraft}
                   />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Token budget
-                  </label>
-                  <Input
-                    type="number"
-                    min={1000}
-                    step={5000}
-                    value={budgetDraft}
-                    onChange={(e) => setBudgetDraft(Number(e.target.value))}
+                </TabsContent>
+
+                <TabsContent value="models" className="outline-none">
+                  <ModelSettingsPanel
+                    catalog={modelCatalog}
+                    config={modelConfigDraft}
+                    providers={modelProviders}
+                    onChange={setModelConfigDraft}
                   />
-                </div>
-              </div>
-              <ModelSettingsPanel
-                catalog={modelCatalog}
-                config={modelConfigDraft}
-                providers={modelProviders}
-                onChange={setModelConfigDraft}
-              />
-              <PlatformSettingsPanel
-                config={publishingConfigDraft}
-                onChange={setPublishingConfigDraft}
-              />
+                </TabsContent>
+
+                <TabsContent value="limits" className="space-y-3 outline-none">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground">
+                        Autonomy (1-3)
+                      </label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={3}
+                        value={autonomyDraft}
+                        onChange={(e) =>
+                          setAutonomyDraft(
+                            Math.min(3, Math.max(1, Number(e.target.value))) as
+                              | 1
+                              | 2
+                              | 3
+                          )
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground">
+                        Daily post cap
+                      </label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={capDraft}
+                        onChange={(e) => setCapDraft(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        Token budget
+                      </label>
+                      <Input
+                        type="number"
+                        min={1000}
+                        step={5000}
+                        value={budgetDraft}
+                        onChange={(e) => setBudgetDraft(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-5 text-muted-foreground">
+                    Autonomy controls how much the agent does without asking.
+                    The post cap and token budget stop runaway spend. The global
+                    kill switch in the top bar pauses all publishing instantly.
+                  </p>
+                </TabsContent>
+              </Tabs>
             </DialogBody>
             <DialogFooter>
               <Button

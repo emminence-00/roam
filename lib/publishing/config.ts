@@ -89,6 +89,40 @@ export interface PlatformCredentials {
   source: CredentialSource;
   /** True when a secret is stored, without revealing it. */
   hasSecret: boolean;
+  /**
+   * Set when the stored client id cannot work (for example a value copied from
+   * the provider's docs). Connect is blocked and the UI shows this instead.
+   */
+  problem: string | null;
+}
+
+/** Values that appear in provider documentation and are never real app ids. */
+const PLACEHOLDER_CLIENT_IDS = new Set(["123456789012345"]);
+
+/**
+ * Catches app ids that will always fail at the provider.
+ *
+ * The most common case is pasting the sample id from Meta's docs
+ * (`123456789012345`) into Instagram app setup: the connect flow then opens
+ * Instagram's login/error page instead of the consent screen, which looks like
+ * a broken OAuth redirect.
+ */
+export function clientIdProblem(
+  platform: SocialPlatform,
+  value: string
+): string | null {
+  const id = value.trim();
+  if (!id) return null; // Reported through `missing` instead.
+
+  if (PLACEHOLDER_CLIENT_IDS.has(id) || /^(\d)\1{5,}$/.test(id)) {
+    return "This is the example client ID from the provider's documentation, not a real app. Replace it with your app's own client ID.";
+  }
+
+  if (platform === "instagram" && !/^\d{10,}$/.test(id)) {
+    return "An Instagram App ID is a long numeric string (15–16 digits) from Business login settings. This value does not look like one.";
+  }
+
+  return null;
 }
 
 const ENV_NAMES: Record<SocialPlatform, { id: string; secret: string }> = {
@@ -143,14 +177,17 @@ export async function resolvePlatformCredentials(
   if (!clientSecret) missing.push("Client secret");
   if (!baseUrl) missing.push("Public app URL");
 
+  const problem = clientIdProblem(platform, clientId);
+
   return {
-    configured: missing.length === 0,
+    configured: missing.length === 0 && !problem,
     missing,
     clientId,
     clientSecret,
     redirectUri: redirectUriFor(baseUrl),
     source,
     hasSecret: Boolean(clientSecret),
+    problem,
   };
 }
 
