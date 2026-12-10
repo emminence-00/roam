@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 import {
   getAsset,
   getCampaign,
+  getSettings,
   listCreatives,
   saveToolResult,
 } from "@/lib/db";
 import { generateCreatives } from "@/lib/creative/engine";
+import { brandBrief } from "@/lib/creative/brand";
 import type { SocialPlatform } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -54,12 +56,15 @@ export async function POST(req: Request) {
       Math.max(1, Math.round(Number(body.variants ?? 2) || 2))
     );
 
+    const settings = await getSettings();
     const { creatives, vision, tokensUsed } = await generateCreatives({
       campaign,
       asset,
       platforms,
       variantsPerPlatform: variants,
       extraNotes: body.notes ? String(body.notes) : undefined,
+      brandContext: brandBrief(settings.brand_profile),
+      brand: settings.brand_profile,
     });
 
     const saved = await saveToolResult("create_ad_creative", {

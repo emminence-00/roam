@@ -5,34 +5,66 @@ import { decryptSecret } from "./crypto";
 export const OAUTH_CALLBACK_PATH = "/api/platforms/callback";
 
 function envAppBaseUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_APP_URL ??
-    process.env.APP_URL ??
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
-  return raw.trim().replace(/\/+$/, "");
+  const candidates = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_URL,
+    // On Vercel, VERCEL_URL is the per-deployment host (roam-abc123.vercel.app),
+    // which is not the domain registered as the OAuth redirect. The project's
+    // production domain is the stable one, so prefer it for real deployments.
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+  ]
+    .map((value) => (value ?? "").trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+  // An env var can exist but hold `http://localhost:3000` (a value copied from
+  // local development). On a deployed host that URL can never work, so prefer
+  // any non-loopback candidate.
+  return candidates.find((url) => !isLocalBaseUrl(url)) ?? candidates[0] ?? "";
 }
 
-/** Env-only base URL. Kept for callers that cannot await the settings store. */
-export function appBaseUrl(): string {
-  return envAppBaseUrl();
+/** True for URLs that can only work on the developer's own machine. */
+export function isLocalBaseUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.endsWith(".localhost")
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Public base URL of the running app. The value saved in Settings → Platforms
- * wins, then env vars, then a request-derived origin as a last-resort fallback
- * so local dev works without manual URL configuration.
+ * Public base URL of the running app.
+ *
+ * Precedence: the URL saved in Settings → Platforms, then the origin of the
+ * current request, then an environment variable. A loopback URL (localhost)
+ * is ignored while the app is being used from a public host: a localhost
+ * `redirect_uri` sent from production is exactly what makes providers answer
+ * "URL not found". The request origin is preferred over env vars so the OAuth
+ * redirect comes back to the host the user is actually on.
  */
 export async function resolveAppBaseUrl(requestOrigin?: string): Promise<string> {
+  const origin = (requestOrigin ?? "").trim().replace(/\/+$/, "");
+
+  let saved = "";
   try {
     const config = await getPublishingConfig();
-    const saved = (config.app_url ?? "").trim().replace(/\/+$/, "");
-    if (saved) return saved;
+    saved = (config.app_url ?? "").trim().replace(/\/+$/, "");
   } catch {
     // Settings are unavailable; fall back to the environment.
   }
+
   const env = envAppBaseUrl();
-  if (env) return env;
-  return (requestOrigin ?? "").trim().replace(/\/+$/, "");
+  const candidates = [saved, origin, env].filter(Boolean);
+  return candidates.find((url) => !isLocalBaseUrl(url)) ?? candidates[0] ?? "";
 }
 
 export function redirectUriFor(baseUrl: string): string {

@@ -293,15 +293,20 @@ export interface CompletedConnection {
 export async function completePlatformConnection(
   platform: AllowedPlatform,
   state: string,
-  code: string
+  code: string,
+  appBaseUrl?: string
 ): Promise<CompletedConnection> {
   const payload = verifyState(state);
   if (!payload || payload.platform !== platform) {
     throw new Error("The connection request expired or was tampered with. Try again.");
   }
 
+  // Resolve once and reuse for the token exchange, which must present the same
+  // redirect_uri the provider just called back to.
+  const baseUrl = await resolveAppBaseUrl(appBaseUrl);
+
   if (platform === "instagram") {
-    const tokens = await exchangeInstagramCode(code);
+    const tokens = await exchangeInstagramCode(code, baseUrl);
     const profile = await fetchInstagramProfile(tokens.accessToken);
     await storeConnection({
       platform,
@@ -325,7 +330,7 @@ export async function completePlatformConnection(
   }
 
   if (platform === "tiktok") {
-    const tokens = await exchangeTikTokCode(code);
+    const tokens = await exchangeTikTokCode(code, baseUrl);
     const profile = await fetchTikTokProfile(tokens.accessToken);
     await storeConnection({
       platform,
@@ -347,7 +352,7 @@ export async function completePlatformConnection(
     };
   }
 
-  const tokens = await exchangeYouTubeCode(code);
+  const tokens = await exchangeYouTubeCode(code, baseUrl);
   const channel = await fetchYouTubeChannel(tokens.accessToken);
   await storeConnection({
     platform,

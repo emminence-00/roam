@@ -39,9 +39,10 @@ export async function youtubeAuthorizeUrl(
 }
 
 export async function exchangeYouTubeCode(
-  code: string
+  code: string,
+  baseUrl?: string
 ): Promise<GoogleTokenResponse> {
-  const credentials = await resolvePlatformCredentials("youtube");
+  const credentials = await resolvePlatformCredentials("youtube", baseUrl);
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;

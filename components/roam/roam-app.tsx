@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react";import { useTheme } from "next-themes";
+import { Moon, Search, Settings as SettingsIcon, Sun } from "lucide-react";
+import { useTheme } from "next-themes";
 import { AgentAvatar } from "@/components/roam/agent-avatar";
 import { AgentCanvas } from "@/components/roam/agent-canvas";
+import { BrandBrainPanel } from "@/components/roam/brand-brain";
 import { CampaignsPanel } from "@/components/roam/campaigns";
 import { DashboardPanel } from "@/components/roam/dashboard";
 import {
@@ -24,7 +26,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import type { ModelConfig, PublishingConfig, Settings } from "@/lib/types";
+import type {
+  BrandProfile,
+  ModelConfig,
+  PublishingConfig,
+  Settings,
+} from "@/lib/types";
 import type { ModelDescriptor } from "@/lib/llm/catalog";
 
 type MainView = "agent" | "campaigns" | "dashboard";
@@ -61,6 +68,7 @@ export function RoamApp() {
 
   // Settings form state
   const [nicheDraft, setNicheDraft] = useState("");
+  const [brandProfileDraft, setBrandProfileDraft] = useState<BrandProfile>({});
   const [capDraft, setCapDraft] = useState(3);
   const [budgetDraft, setBudgetDraft] = useState(120000);
   const [autonomyDraft, setAutonomyDraft] = useState<1 | 2 | 3>(2);
@@ -158,6 +166,7 @@ export function RoamApp() {
   useEffect(() => {
     if (state?.settings) {
       setNicheDraft(state.settings.niche);
+      setBrandProfileDraft(state.settings.brand_profile ?? {});
       setCapDraft(state.settings.daily_post_cap);
       setBudgetDraft(state.settings.daily_token_budget);
       setAutonomyDraft(state.settings.autonomy_level);
@@ -173,6 +182,7 @@ export function RoamApp() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           niche: nicheDraft,
+          brand_profile: brandProfileDraft,
           daily_post_cap: capDraft,
           daily_token_budget: budgetDraft,
           autonomy_level: autonomyDraft,
@@ -441,6 +451,10 @@ export function RoamApp() {
                   onChange={(e) => setNicheDraft(e.target.value)}
                 />
               </div>
+              <BrandBrainPanel
+                profile={brandProfileDraft}
+                onChange={setBrandProfileDraft}
+              />
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 <div>
                   <label className="text-xs font-medium text-muted-foreground">

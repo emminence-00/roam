@@ -99,6 +99,15 @@ const YOUTUBE_CATEGORIES: Array<{ value: string; label: string }> = [
   { value: "28", label: "Science & Technology" },
 ];
 
+/** Origin of a URL, or "" when the value is not a valid absolute URL. */
+function originOf(value: string): string {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return "";
+  }
+}
+
 /** Where the user creates the OAuth app, and what its fields are called. */
 const APP_SETUP: Record<
   SocialPlatform,
@@ -171,6 +180,21 @@ export function PlatformSettingsPanel({
   }, [data]);
 
   const effective: PublishingConfig = { ...DEFAULT_CONFIG, ...(config ?? {}) };
+
+  // The browser origin is what the provider will actually be redirecting back
+  // to, so compare it with the configured URL and warn on a mismatch.
+  const [currentOrigin, setCurrentOrigin] = useState("");
+  useEffect(() => {
+    setCurrentOrigin(window.location.origin);
+  }, []);
+
+  const effectiveAppUrl = (effective.app_url ?? data?.app_url ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  const appUrlMismatch =
+    Boolean(currentOrigin) &&
+    Boolean(effectiveAppUrl) &&
+    originOf(effectiveAppUrl) !== currentOrigin;
 
   const load = useCallback(async () => {
     try {
@@ -368,6 +392,48 @@ export function PlatformSettingsPanel({
           {data?.app_url ? ` (${data.app_url})` : ""}. Applied when you save
           these settings.
         </p>
+
+        {appUrlMismatch && (
+          <div className="mt-1 space-y-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] text-amber-700 dark:text-amber-300">
+            <p>
+              You are on <span className="font-mono">{currentOrigin}</span>, but
+              OAuth will redirect to{" "}
+              <span className="font-mono">{effectiveAppUrl}</span>. Providers
+              reject a callback that is not registered, which shows up as
+              &quot;URL not found&quot;.
+            </p>
+            <p>
+              Register this exact redirect URI in the provider&apos;s app
+              settings:{" "}
+              <span className="break-all font-mono">
+                {currentOrigin}/api/platforms/callback
+              </span>
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[10px]"
+                onClick={() => update({ app_url: currentOrigin })}
+              >
+                Use this URL
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-[10px]"
+                onClick={() =>
+                  void copyRedirectUri(`${currentOrigin}/api/platforms/callback`)
+                }
+              >
+                <Copy className="mr-1 size-3" />
+                Copy redirect URI
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {data?.platforms.map((platform) => (

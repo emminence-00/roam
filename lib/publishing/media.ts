@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { storeAssetFile } from "@/lib/assets/storage";
+import { resolveAssetUrl, storeAssetFile } from "@/lib/assets/storage";
 import { createAsset } from "@/lib/db";
 import { isPublicUrl, readMediaBytes, requirePublicUrl } from "./http";
 
@@ -158,5 +158,10 @@ export async function publishableMediaUrl(params: {
     provider: stored.provider,
   });
 
-  return requirePublicUrl(stored.public_url, params.platform);
+  return requirePublicUrl(
+    // Object storage without a public base returns a relative proxy path.
+    // Make it absolute before validating, so providers can download it.
+    resolveAssetUrl({ public_url: stored.public_url }),
+    params.platform
+  );
 }

@@ -9,12 +9,22 @@ export type { VisionNotes };
  */
 export type CanvasRole = "user" | "agent" | "system";
 
+export interface CanvasQuestion {
+  id: string;
+  prompt: string;
+  multiSelect?: boolean;
+  options: string[];
+  allowCustom?: boolean;
+  customPlaceholder?: string;
+}
+
 export type CanvasBlock =
   | { kind: "text"; text: string }
   | { kind: "attachment"; asset: Asset }
   | { kind: "steps"; steps: CanvasStep[] }
   | { kind: "creative"; creative: Creative; campaign: Campaign | null }
   | { kind: "vision"; notes: VisionNotes }
+  | { kind: "questions"; intro: string; questions: CanvasQuestion[] }
   | { kind: "error"; message: string };
 
 export interface CanvasStep {

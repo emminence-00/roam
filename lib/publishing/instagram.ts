@@ -38,9 +38,13 @@ export async function instagramAuthorizeUrl(
 }
 
 export async function exchangeInstagramCode(
-  code: string
+  code: string,
+  baseUrl?: string
 ): Promise<InstagramTokenResponse> {
-  const credentials = await resolvePlatformCredentials("instagram");
+  // The token exchange must repeat the exact redirect_uri used to authorize;
+  // otherwise Instagram rejects the request. Thread the request origin through
+  // so a deployed app never falls back to a localhost URL saved in Settings.
+  const credentials = await resolvePlatformCredentials("instagram", baseUrl);
   const short = await jsonFetch<{
     data?: Array<{
       access_token?: string;

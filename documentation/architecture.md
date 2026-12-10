@@ -94,6 +94,16 @@ Self-hosted OAuth and posting for Instagram Graph, TikTok Content Posting and
 the YouTube Data API. Tokens are AES-256-GCM encrypted with `ROAM_TOKEN_SECRET`
 before insert and are never exposed to the client.
 
+The public app URL used for OAuth redirects is resolved per request, in this
+order: the URL saved in Settings → Platforms, the request origin, then
+`NEXT_PUBLIC_APP_URL` / `APP_URL` / `VERCEL_PROJECT_PRODUCTION_URL`. A saved
+`localhost` URL is ignored on a public host, and Vercel's per-deployment
+`VERCEL_URL` is only a last resort. This prevents a redirect URI saved during
+local development from leaking into a deployed app, where the provider answers
+"URL not found". The settings panel also warns when the configured URL does not
+match the origin the browser is on and shows the exact callback URL to
+register.
+
 ### 6. Autonomous jobs (`inngest/jobs.ts`, `app/api/inngest/route.ts`)
 
 *   `publisherJob` — `*/10 * * * *`: publishes creatives whose schedule is due.
@@ -120,6 +130,9 @@ Every job checks `settings.kill_switch` before doing anything.
 *   `GET /api/state` — settings, store info and daily token spend.
 *   `PATCH /api/settings` — caps, model routing, publishing config, kill switch.
 *   `GET /api/models` — model catalog and credential status (no key material).
+*   `POST /api/brand/extract` — drafts a Brand Brain from a public website.
+*   `POST /api/agent/plan` — plans an organic posting cadence across products
+    and pillars (also the agent-facing planning entry point).
 *   `GET/POST/PUT /api/inngest` — Inngest webhook handler.
 *   `GET /documentation/platform-setup` — the platform setup guide, in-app.
 
@@ -132,3 +145,30 @@ Every job checks `settings.kill_switch` before doing anything.
 *   `dashboard.tsx` — the Results view: live posts, views, engagement and the
     per-platform breakdown.
 *   `model-settings.tsx`, `platform-settings.tsx` — the two settings panels.
+*   `brand-brain.tsx` — persistent account context (positioning, voice,
+    pillars, guardrails, CTA).
+*   `content-plan.tsx` — the Easel-style cadence planner; using an idea only
+    prefills the composer, so the normal approval gate still applies.
+
+### 9. Brand Brain, preflight score and planning
+
+Three additions that make the agent feel like one account operator instead of
+a one-shot ad generator:
+
+*   **Brand Brain** (`lib/creative/brand.ts`, `components/roam/brand-brain.tsx`).
+    `settings.brand_profile` holds positioning, audience, voice, content
+    pillars, preferred hashtags, banned words and a default CTA. The pipeline
+    injects a compact brief into every copy prompt, and
+    `POST /api/brand/extract` drafts the profile from a public URL.
+*   **Preflight score** (`lib/creative/preflight.ts`). Five deterministic
+    levers (hook, specificity, urgency, brand fit, conversion) produce a 1-10
+    score, a letter grade and named fixes. It is computed after sanitizing the
+    copy at generation time and again whenever the user edits a hook or
+    caption, so the badge always describes the copy that would publish. It is
+    a preflight check, not a prediction of platform reach.
+*   **Content plan** (`app/api/agent/plan/route.ts`,
+    `components/roam/content-plan.tsx`). The planner rotates across products
+    and brand pillars, mixing reels, carousels, singles and stories. It returns
+    slots only; turning a slot into an ad still runs the normal pipeline and
+    stops at the single approval gate. A deterministic fallback plan is used
+    when the model call fails, so planning never hard-fails.

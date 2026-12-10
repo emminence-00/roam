@@ -22,11 +22,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { AgentAvatar, AgentLabel } from "@/components/roam/agent-avatar";
+import { ContentPlanDialog } from "@/components/roam/content-plan";
 import { HomeScreen } from "@/components/roam/home-screen";
+import { PREFLIGHT_LABELS } from "@/lib/creative/preflight";
 import type {
   CanvasBlock,
   CanvasEvent,
   CanvasMessage,
+  CanvasQuestion,
   CanvasStep,
   VisionNotes,
 } from "@/lib/canvas/types";
@@ -113,6 +116,7 @@ export function AgentCanvas({
   const [dragging, setDragging] = useState(false);
   const [busyCreative, setBusyCreative] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   /** The product the agent is currently working on. */
   const [activeCampaign, setActiveCampaign] = useState<Campaign | null>(null);
 
@@ -122,6 +126,29 @@ export function AgentCanvas({
   const runRef = useRef(0);
   /** The campaign currently being loaded, used to drop stale responses. */
   const campaignRequest = useRef<string | null>(null);
+  /**
+   * Synchronous run guard.
+   *
+   * `running` is React state, so it is still `false` inside a second handler
+   * that fires before the next render (double click, drop + Enter, etc.).
+   * Two pipelines then run at once and the thread shows every message twice.
+   * This ref closes that window.
+   */
+  const runningRef = useRef(false);
+  /**
+   * When an idea from the content plan targets a specific product, the next
+   * pipeline run should reuse that campaign even if another one is open.
+   * `undefined` means "use the active campaign".
+   */
+  const plannedCampaignRef = useRef<string | null | undefined>(undefined);
+  /**
+   * The campaign the canvas is already showing. When the pipeline creates or
+   * selects a campaign it tells the shell, which sends the id back down as a
+   * prop. Without this, the load effect would rebuild the thread from the
+   * database mid-stream and erase the user's message and the agent's trail.
+   */
+  const activeCampaignRef = useRef<Campaign | null>(null);
+  const lastAssetIdRef = useRef<string | null>(null);
 
   const creatives = useMemo(() => {
     const out: Creative[] = [];
@@ -178,6 +205,12 @@ export function AgentCanvas({
    */
   useEffect(() => {
     if (!activeCampaignId) return;
+    // This id came from the canvas' own pipeline (or it is the campaign we are
+    // already showing). The live stream owns the thread, so do not reload it.
+    if (activeCampaignRef.current?.id === activeCampaignId) return;
+    // Never replace a conversation that is still streaming in.
+    if (runningRef.current) return;
+
     const requested = activeCampaignId;
     campaignRequest.current = requested;
 
@@ -194,6 +227,7 @@ export function AgentCanvas({
         const campaign = data.campaign as Campaign;
         const creatives = (data.creatives ?? []) as Creative[];
 
+        activeCampaignRef.current = campaign;
         setActiveCampaign(campaign);
         onActiveCampaignChange?.(campaign.id);
 
@@ -236,6 +270,11 @@ export function AgentCanvas({
     setMessages((prev) => {
       switch (event.type) {
         case "message":
+          // The stream is the source of truth, but a retried/replayed frame
+          // must never append the same message twice.
+          if (prev.some((existing) => existing.id === event.message.id)) {
+            return prev;
+          }
           return [...prev, event.message];
         case "block":
           return prev.map((msg) => {
@@ -331,12 +370,17 @@ export function AgentCanvas({
 
   async function runPipeline(options?: {
     asset?: Asset | null;
+    assets?: Asset[];
     instruction?: string;
   }) {
-    if (running) return;
+    // Check both the state and the synchronous ref so a second trigger cannot
+    // slip through before React commits `running`.
+    if (running || runningRef.current) return;
+    runningRef.current = true;
 
     const userText = (options?.instruction ?? instruction).trim();
-    let asset = options?.asset ?? attachment;
+    let assets = options?.assets ?? (options?.asset ? [options.asset] : attachment ? [attachment] : []);
+    let asset: Asset | null = assets[0] ?? null;
 
     if (asset) {
       try {
@@ -357,13 +401,16 @@ export function AgentCanvas({
     }
 
     if (!userText && !asset) {
+      runningRef.current = false;
       toast.error("Drop a product photo or describe the product first");
       return;
     }
 
     const userBlocks: CanvasBlock[] = [];
     if (userText) userBlocks.push({ kind: "text", text: userText });
-    if (asset) userBlocks.push({ kind: "attachment", asset });
+    for (const a of assets) {
+      userBlocks.push({ kind: "attachment", asset: a });
+    }
 
     setMessages((prev) => [
       ...prev,
@@ -375,20 +422,31 @@ export function AgentCanvas({
       },
     ]);
 
+    if (asset) {
+      lastAssetIdRef.current = asset.id;
+    }
+
     setRunning(true);
     setInstruction("");
     const runId = ++runRef.current;
 
     try {
+      const targetCampaignId = asset
+        ? null
+        : plannedCampaignRef.current !== undefined
+          ? plannedCampaignRef.current
+          : activeCampaign?.id;
       const res = await fetch("/api/canvas/pipeline", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           // A new photo means a new product. Text-only follow-ups keep
-          // working on the product already in progress.
-          campaign_id: asset ? null : activeCampaign?.id,
+          // working on the product already in progress, or on the product the
+          // content plan slot explicitly targets.
+          campaign_id: targetCampaignId,
           instruction: userText || undefined,
-          asset_id: asset?.id ?? null,
+          asset_id: asset?.id ?? (targetCampaignId ? lastAssetIdRef.current : null),
+          asset_ids: assets.length > 0 ? assets.map((a) => a.id) : undefined,
         }),
       });
 
@@ -418,6 +476,9 @@ export function AgentCanvas({
           try {
             const event = JSON.parse(payload) as CanvasEvent;
             if (event.type === "campaign" && event.campaign) {
+              // Mark it as ours before notifying the shell, so the campaign
+              // load effect knows not to rebuild a live thread.
+              activeCampaignRef.current = event.campaign;
               setActiveCampaign(event.campaign);
               onActiveCampaignChange?.(event.campaign.id);
             }
@@ -432,6 +493,8 @@ export function AgentCanvas({
         toast.error(err instanceof Error ? err.message : "Pipeline failed");
       }
     } finally {
+      runningRef.current = false;
+      plannedCampaignRef.current = undefined;
       if (runId === runRef.current) {
         setRunning(false);
         setAttachment(null);
@@ -716,11 +779,16 @@ export function AgentCanvas({
   async function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-    const asset = await uploadFile(file);
-    // Dropping a photo starts the agent immediately: no extra click needed.
-    if (asset) void runPipeline({ asset });
+    // A drop fires on every ancestor drop zone and can land while the previous
+    // upload/pipeline is still starting. Ignore it instead of starting twice.
+    if (runningRef.current || uploading) return;
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length === 0) return;
+    const uploaded = (await Promise.all(files.map(uploadFile))).filter(
+      (a): a is Asset => a !== null
+    );
+    // Dropping media starts the agent immediately: no extra click needed.
+    if (uploaded.length > 0) void runPipeline({ assets: uploaded });
   }
 
   /* ------------------------------------------------------------------ view */
@@ -747,6 +815,7 @@ export function AgentCanvas({
             <HomeScreen
               onChooseFile={() => fileInput.current?.click()}
               onPrefillPrompt={(prompt) => {
+                plannedCampaignRef.current = undefined;
                 setInstruction(prompt);
                 composerRef.current?.focus();
               }}
@@ -765,6 +834,7 @@ export function AgentCanvas({
                   renderAd={renderAd}
                   makeReelVideo={makeReelVideo}
                   publishCreative={publishCreative}
+                  onAnswerQuestions={(text) => void runPipeline({ instruction: text })}
                   onRemix={(creative) =>
                     void runPipeline({
                       instruction: `Remix the ${creative.platform} ad ("${creative.payload.hook}") using a fresh delayed-reveal hook and a different framework.`,
@@ -827,6 +897,7 @@ export function AgentCanvas({
                   key={prompt.label}
                   type="button"
                   onClick={() => {
+                    plannedCampaignRef.current = undefined;
                     setInstruction(prompt.instruction);
                     composerRef.current?.focus();
                   }}
@@ -885,7 +956,12 @@ export function AgentCanvas({
               ref={composerRef}
               rows={2}
               value={instruction}
-              onChange={(e) => setInstruction(e.target.value)}
+              onChange={(e) => {
+                setInstruction(e.target.value);
+                // Editing the idea by hand means it is no longer pinned to the
+                // product the plan slot targeted.
+                plannedCampaignRef.current = undefined;
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey || !e.shiftKey) && e.key === "Enter") {
                   e.preventDefault();
@@ -904,12 +980,15 @@ export function AgentCanvas({
                 ref={fileInput}
                 type="file"
                 accept="image/*,video/*"
+                multiple
                 className="hidden"
                 onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const asset = await uploadFile(file);
-                  if (asset) void runPipeline({ asset });
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length === 0) return;
+                  const uploaded = (await Promise.all(files.map(uploadFile))).filter(
+                    (a): a is Asset => a !== null
+                  );
+                  if (uploaded.length > 0) void runPipeline({ assets: uploaded });
                 }}
               />
               <div className="flex items-center gap-1">
@@ -926,14 +1005,34 @@ export function AgentCanvas({
                   )}
                   Add product photo
                 </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setPlanOpen(true)}
+                  disabled={running}
+                  title="Plan a posting cadence across your products"
+                >
+                  <Calendar className="size-3.5" />
+                  Plan
+                </Button>
                 {activeCampaign && (
                   <Button
                     size="sm"
                     variant="ghost"
                     onClick={() => {
+                      // Start a clean thread for a new product. The previous
+                      // one stays in the Campaigns library, so the agent can
+                      // keep working on several products.
+                      activeCampaignRef.current = null;
+                      lastAssetIdRef.current = null;
+                      plannedCampaignRef.current = undefined;
                       setActiveCampaign(null);
                       onActiveCampaignChange?.(null);
+                      setMessages([]);
+                      setAttachment(null);
+                      setInstruction("");
                     }}
+                    disabled={running}
                     title="Start a new product"
                   >
                     <X className="size-3.5" />
@@ -962,6 +1061,18 @@ export function AgentCanvas({
           </p>
         </div>
       </footer>
+
+      <ContentPlanDialog
+        open={planOpen}
+        onOpenChange={setPlanOpen}
+        campaignId={activeCampaign?.id ?? null}
+        onUseIdea={(idea) => {
+          plannedCampaignRef.current = idea.campaignId;
+          setInstruction(idea.instruction);
+          setPlanOpen(false);
+          requestAnimationFrame(() => composerRef.current?.focus());
+        }}
+      />
     </div>
   );
 }
@@ -976,6 +1087,7 @@ function CanvasBubble({
   makeReelVideo,
   publishCreative,
   onRemix,
+  onAnswerQuestions,
 }: {
   message: CanvasMessage;
   busyCreative: string | null;
@@ -988,6 +1100,7 @@ function CanvasBubble({
   ) => Promise<void>;
   publishCreative: (id: string, scheduledFor?: string | null) => Promise<void>;
   onRemix: (creative: Creative) => void;
+  onAnswerQuestions?: (text: string) => void;
 }) {
   const isUser = message.role === "user";
 
@@ -1013,6 +1126,7 @@ function CanvasBubble({
             makeReelVideo={makeReelVideo}
             publishCreative={publishCreative}
             onRemix={onRemix}
+            onAnswerQuestions={onAnswerQuestions}
           />
         ))}
       </div>
@@ -1028,6 +1142,7 @@ function CanvasBlockView({
   makeReelVideo,
   publishCreative,
   onRemix,
+  onAnswerQuestions,
 }: {
   block: CanvasBlock;
   busyCreative: string | null;
@@ -1040,13 +1155,23 @@ function CanvasBlockView({
   ) => Promise<void>;
   publishCreative: (id: string, scheduledFor?: string | null) => Promise<void>;
   onRemix: (creative: Creative) => void;
+  onAnswerQuestions?: (text: string) => void;
 }) {
   switch (block.kind) {
     case "text":
       return (
-        <div className="rounded-lg bg-primary px-4 py-2.5 text-sm text-primary-foreground">
-          <p className="whitespace-pre-wrap">{block.text}</p>
+        <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-foreground">
+          <p className="whitespace-pre-wrap leading-relaxed">{block.text}</p>
         </div>
+      );
+
+    case "questions":
+      return (
+        <QuestionsCard
+          intro={block.intro}
+          questions={block.questions}
+          onSubmit={(text) => onAnswerQuestions?.(text)}
+        />
       );
 
     case "attachment":
@@ -1314,6 +1439,13 @@ function CreativeCard({
   const captionLimit = CAPTION_LIMIT[creative.platform] ?? 2200;
   const overLimit = caption.length > captionLimit;
   const warnings = creative.payload.preflight_warnings ?? [];
+  const preflight = creative.payload.preflight;
+  const preflightTone =
+    preflight && preflight.grade !== "D"
+      ? preflight.grade === "C"
+        ? "border-inferred/40 bg-inferred/10 text-inferred"
+        : "border-measured/40 bg-measured/10 text-measured"
+      : "border-destructive/40 bg-destructive/10 text-destructive";
 
   return (
     <article className="overflow-hidden rounded-md border border-border bg-card">
@@ -1339,6 +1471,15 @@ function CreativeCard({
               className="border-inferred/40 bg-inferred/10 font-mono text-[10px] text-inferred"
             >
               score {creative.payload.angle_score.composite}/10
+            </Badge>
+          )}
+          {preflight && (
+            <Badge
+              variant="outline"
+              className={`font-mono text-[10px] ${preflightTone}`}
+              title="Deterministic preflight score, recomputed from the copy"
+            >
+              {preflight.grade} · {preflight.total}/10
             </Badge>
           )}
           <span className="font-mono text-[10px] text-muted-foreground">
@@ -1493,6 +1634,53 @@ function CreativeCard({
             <div className="rounded border border-unknown/40 bg-unknown/10 px-2 py-1 text-[11px] text-unknown">
               {warnings[0]}
             </div>
+          )}
+
+          {preflight && (
+            <details className="text-[11px] text-muted-foreground">
+              <summary className="cursor-pointer">
+                Creative score {preflight.total}/10 · grade {preflight.grade}
+              </summary>
+              <div className="mt-1.5 space-y-1.5 rounded border border-border bg-muted/30 p-2">
+                {(Object.keys(preflight.dimensions) as Array<
+                  keyof typeof preflight.dimensions
+                >).map((key) => {
+                  const value = preflight.dimensions[key];
+                  return (
+                    <div key={key} className="flex items-center gap-2">
+                      <span className="w-20 shrink-0 text-[10px] uppercase tracking-wide">
+                        {PREFLIGHT_LABELS[key]}
+                      </span>
+                      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-border">
+                        <span
+                          className={`block h-full rounded-full ${
+                            value >= 7
+                              ? "bg-measured"
+                              : value >= 5.5
+                                ? "bg-inferred"
+                                : "bg-destructive"
+                          }`}
+                          style={{ width: `${(value / 10) * 100}%` }}
+                        />
+                      </span>
+                      <span className="w-7 shrink-0 text-right font-mono text-[10px] tabular-nums">
+                        {value}
+                      </span>
+                    </div>
+                  );
+                })}
+                {preflight.fixes.length > 0 && (
+                  <ul className="space-y-1 pt-1">
+                    {preflight.fixes.map((fix) => (
+                      <li key={fix} className="flex gap-1.5">
+                        <span className="text-primary">→</span>
+                        <span>{fix}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </details>
           )}
 
           {creative.payload.why_it_works && (
@@ -1728,5 +1916,120 @@ function CreativeCard({
         </div>
       )}
     </article>
+  );
+}
+
+function QuestionsCard({
+  intro,
+  questions,
+  onSubmit,
+}: {
+  intro: string;
+  questions: CanvasQuestion[];
+  onSubmit: (answerText: string) => void;
+}) {
+  const [selected, setSelected] = useState<Record<string, string[]>>({});
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  const [submitted, setSubmitted] = useState(false);
+
+  function toggleOption(q: CanvasQuestion, option: string) {
+    if (submitted) return;
+    setSelected((prev) => {
+      const current = prev[q.id] ?? [];
+      if (q.multiSelect) {
+        return {
+          ...prev,
+          [q.id]: current.includes(option)
+            ? current.filter((o) => o !== option)
+            : [...current, option],
+        };
+      }
+      return {
+        ...prev,
+        [q.id]: current.includes(option) ? [] : [option],
+      };
+    });
+  }
+
+  function handleSubmit() {
+    if (submitted) return;
+    const parts: string[] = [];
+    for (const q of questions) {
+      const picks = selected[q.id] ?? [];
+      const typed = (custom[q.id] ?? "").trim();
+      const combined = [...picks, ...(typed ? [typed] : [])];
+      if (combined.length > 0) {
+        parts.push(`${q.prompt} ${combined.join(", ")}`);
+      }
+    }
+    if (parts.length === 0) return;
+    setSubmitted(true);
+    onSubmit(parts.join("\n"));
+  }
+
+  const hasAnyAnswer = questions.some(
+    (q) =>
+      (selected[q.id]?.length ?? 0) > 0 || (custom[q.id] ?? "").trim().length > 0
+  );
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-4 text-card-foreground shadow-sm space-y-4">
+      <p className="text-sm leading-relaxed text-foreground">{intro}</p>
+
+      <div className="space-y-4">
+        {questions.map((q) => {
+          const picks = selected[q.id] ?? [];
+          return (
+            <div key={q.id} className="space-y-2">
+              <p className="text-xs font-medium text-foreground">{q.prompt}</p>
+              {q.options.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {q.options.map((opt) => {
+                    const active = picks.includes(opt);
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={submitted}
+                        onClick={() => toggleOption(q, opt)}
+                        className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:bg-muted"
+                        } disabled:opacity-60`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {q.allowCustom && (
+                <input
+                  type="text"
+                  disabled={submitted}
+                  value={custom[q.id] ?? ""}
+                  onChange={(e) =>
+                    setCustom((prev) => ({ ...prev, [q.id]: e.target.value }))
+                  }
+                  placeholder={q.customPlaceholder ?? "Type your own answer..."}
+                  className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:opacity-60"
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center justify-end pt-1">
+        <Button
+          size="sm"
+          disabled={submitted || !hasAnyAnswer}
+          onClick={handleSubmit}
+        >
+          {submitted ? "Submitted" : "Continue & Generate Ads"}
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -42,9 +42,10 @@ export async function tiktokAuthorizeUrl(
 }
 
 export async function exchangeTikTokCode(
-  code: string
+  code: string,
+  baseUrl?: string
 ): Promise<TikTokTokenResponse> {
-  const credentials = await resolvePlatformCredentials("tiktok");
+  const credentials = await resolvePlatformCredentials("tiktok", baseUrl);
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;

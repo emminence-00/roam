@@ -1,15 +1,17 @@
 import { analyzeImage, generateStrictJson } from "@/lib/llm";
 import { createCreative } from "@/lib/db";
 import {
-  extractVideoFrame,
+  extractVideoContactSheet,
   readAssetBytes,
   resolveAssetUrl,
 } from "@/lib/assets/storage";
 import { scanOutboundContent } from "@/lib/creative/guard";
+import { scoreCreative } from "@/lib/creative/preflight";
 import { sanitizeSocialText, sanitizeYouTubeTitle } from "@/lib/publishing/validator";
 import type {
   AdStyle,
   Asset,
+  BrandProfile,
   Campaign,
   CopyFramework,
   Creative,
@@ -56,7 +58,7 @@ async function toVisionInput(asset: Asset): Promise<{
     return { imageUrl: await toDataUrl(asset), kind: "image" };
   }
 
-  const frame = await extractVideoFrame(asset.storage_path);
+  const frame = await extractVideoContactSheet(asset.storage_path);
   if (frame) {
     return {
       imageUrl: `data:image/png;base64,${frame.toString("base64")}`,
@@ -113,7 +115,7 @@ export async function analyzeAsset(
 
   const mediaLabel =
     kind === "video_frame"
-      ? "This is a still frame taken from a product video."
+      ? "This is a multi-frame contact sheet extracted across a product video (left-to-right: opening, middle, ending)."
       : "This is a product photo.";
 
   try {
@@ -157,6 +159,10 @@ export interface GenerateCreativesInput {
   vision?: VisionNotes | null;
   /** Lock a visual style across the batch (Easel Campaign Style Lock). */
   lockedStyle?: AdStyle;
+  /** Compact Brand Brain context (positioning, voice, pillars, guardrails). */
+  brandContext?: string | null;
+  /** Structured Brand Brain, used for the deterministic preflight score. */
+  brand?: BrandProfile | null;
 }
 
 interface CreativeDraft {
@@ -475,6 +481,7 @@ export async function generateCreatives(
     campaign.product_url ? `Product URL: ${campaign.product_url}` : null,
     campaign.notes ? `Notes: ${campaign.notes}` : null,
     input.extraNotes ? `User instruction: ${input.extraNotes}` : null,
+    input.brandContext ? input.brandContext : null,
     vision
       ? `Vision analysis of the uploaded media: ${JSON.stringify(vision)}`
       : asset
@@ -497,6 +504,7 @@ export async function generateCreatives(
         "You are Roam's performance creative director writing organic (non-paid) ads for Instagram, TikTok, and YouTube.",
         "Writing rules: lead with specific visual proof from the product shot, speak in plain human language, focus on customer benefit over feature lists, and never invent specs, prices, or testimonials.",
         "Anti-slop rules: NEVER use hollow hype ('game-changer', 'elevate', 'unlock', 'revolutionize', 'seamless', 'leverage', 'AI-powered'), NEVER use em dashes or exclamation-mark spam, NEVER write '#fyp #viral #foryou', and NEVER disclose AI authorship.",
+        "If a Brand Brain is supplied, every variant must sound like that account and must never use its banned words.",
         "Respond with ONLY valid JSON.",
       ].join(" "),
       userPrompt: [
@@ -520,6 +528,20 @@ export async function generateCreatives(
     drafts = buildFallbackDrafts(input, styleLock);
   }
 
+  // Models occasionally return the same angle twice. Drop exact repeats so
+  // the canvas does not show two identical ad cards for one idea.
+  const seenDrafts = new Set<string>();
+  drafts = drafts.filter((draft) => {
+    const key = [
+      String(draft.platform ?? "").toLowerCase(),
+      String(draft.hook ?? "").trim().toLowerCase(),
+      String(draft.caption ?? "").trim().toLowerCase().slice(0, 120),
+    ].join("|");
+    if (seenDrafts.has(key)) return false;
+    seenDrafts.add(key);
+    return true;
+  });
+
   const created: Creative[] = [];
   const counters: Record<string, number> = {};
 
@@ -533,6 +555,14 @@ export async function generateCreatives(
 
     const payload = normalizePayload(draft, platform, styleLock);
     payload.vision_notes = vision ? JSON.stringify(vision) : undefined;
+    // Score the copy that actually ships (after sanitizing), not the raw model
+    // draft, so the badge matches what the user reviews.
+    payload.preflight = scoreCreative({
+      platform,
+      payload,
+      campaign,
+      brand: input.brand ?? null,
+    });
 
     created.push(
       await createCreative({

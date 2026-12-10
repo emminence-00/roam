@@ -67,7 +67,12 @@ export async function GET(req: Request) {
   }
 
   try {
-    const completed = await completePlatformConnection(platform, state, code);
+    const completed = await completePlatformConnection(
+      platform,
+      state,
+      code,
+      requestAppBaseUrl(req)
+    );
     return NextResponse.redirect(
       redirectWith(completed.redirect, {
         connected: platform,

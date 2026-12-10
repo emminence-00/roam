@@ -189,7 +189,9 @@ export async function POST(req: Request) {
           : existing!.client_secret,
       });
 
-      const setup = await getPlatformSetupStatus();
+      // Resolve the redirect URI against the origin the browser is on, so the
+      // value returned for the setup guide matches what OAuth will use.
+      const setup = await getPlatformSetupStatus(requestAppBaseUrl(req));
       return NextResponse.json({
         platform,
         saved: true,

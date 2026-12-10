@@ -3,13 +3,53 @@ export type MetricWindow = "24h" | "72h" | "7d";
 /** `platform` = pulled directly from Instagram/TikTok/YouTube by Roam's own backend. */
 export type MetricSource = "platform" | "upload_post" | "manual" | "mocked";
 
+/**
+ * Persistent account context ("Brand Brain").
+ *
+ * Adapted from OpenAdKit's Brand Brain and Easel's account persona: the agent
+ * keeps the account's positioning, pillars, voice and guardrails so every
+ * campaign sounds like the same person instead of a generic ad generator.
+ */
 export interface BrandProfile {
   name?: string;
+  /** One-line positioning: what the account stands for and who it is for. */
+  positioning?: string;
   audience?: string;
   voice?: string;
+  website?: string | null;
   offer_url?: string;
+  /** Recurring content themes the account should rotate through. */
+  content_pillars?: string[];
+  /** Preferred hashtags, without the leading #. */
+  hashtags?: string[];
+  /** Words/phrases the brand never uses. */
+  banned_words?: string[];
+  /** Default call to action ("Save this for your next trip"). */
+  primary_cta?: string;
+  visual_style?: AdStyle;
   platforms?: SocialPlatform[];
   [key: string]: unknown;
+}
+
+/**
+ * Deterministic pre-publish rubric (OpenAdKit-style Creative Score).
+ *
+ * Generated from the actual copy so the number is explainable and repeatable,
+ * never a model's self-reported grade. Each dimension is 1-10.
+ */
+export interface PreflightReport {
+  total: number;
+  grade: "A" | "B" | "C" | "D";
+  dimensions: {
+    hook_strength: number;
+    specificity: number;
+    urgency: number;
+    brand_fit: number;
+    conversion: number;
+  };
+  /** Named, actionable fixes for the weakest dimensions. */
+  fixes: string[];
+  scored_at: string;
 }
 
 /** LLM providers Roam can talk to. */
@@ -163,6 +203,8 @@ export interface CreativePayload {
     composite: number;
   };
   preflight_warnings?: string[];
+  /** Deterministic pre-publish rubric (recomputed whenever copy changes). */
+  preflight?: PreflightReport;
   /** What the vision model saw in the uploaded media. */
   vision_notes?: string;
   [key: string]: unknown;
@@ -298,4 +340,35 @@ export interface MetricData {
   hold_rate: number;
   utm_clicks: number;
   manual_sales: number;
+}
+
+/** Organic content format for a planned slot. */
+export type ContentFormat = "reel" | "carousel" | "single" | "story";
+
+/**
+ * One planned organic post (Easel-style content calendar).
+ *
+ * A plan is a draft cadence: it does not create creatives by itself. The user
+ * (or an external agent) turns a slot into a real pipeline run.
+ */
+export interface ContentPlanSlot {
+  id: string;
+  day: string;
+  time: string;
+  scheduled_for: string;
+  platform: SocialPlatform;
+  format: ContentFormat;
+  pillar: string;
+  hook: string;
+  angle: string;
+  cta: string;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  why_now: string;
+}
+
+export interface ContentPlan {
+  generated_at: string;
+  days: number;
+  slots: ContentPlanSlot[];
 }

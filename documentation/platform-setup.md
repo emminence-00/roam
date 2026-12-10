@@ -343,6 +343,7 @@ writing zeros.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Instagram shows **URL not found** / `redirect_uri` mismatch | The redirect URI sent by the app is not registered on the Meta app. Usually a `localhost` app URL saved during local development is still being used on a deployed host | In Settings → Platforms click **Use this URL**, save, and register `https://<your-domain>/api/platforms/callback` in the Meta app. Keep the localhost URI registered too for local dev |
 | `redirect_uri_mismatch` | The URI in the provider console differs from `NEXT_PUBLIC_APP_URL/api/platforms/callback` | Register the exact URI, including scheme and trailing path |
 | `The connection request expired or was tampered with` | OAuth state older than 15 minutes or `ROAM_TOKEN_SECRET` changed | Retry the connection |
 | `No instagram account is connected` | Tokens missing or deleted | Connect again in Settings → Platforms |

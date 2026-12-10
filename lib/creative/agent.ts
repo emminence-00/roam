@@ -1,12 +1,15 @@
 import {
   getAsset,
+  getSettings,
   listCampaigns,
   listCreativeMetrics,
   listCreatives,
   updateCreative,
 } from "@/lib/db";
 import { analyzeAsset, generateCreatives } from "@/lib/creative/engine";
+import { brandBrief } from "@/lib/creative/brand";
 import { formatForPlatform, renderCreativeAd } from "@/lib/creative/render";
+import { renderCreativeReel } from "@/lib/creative/video";
 import { buildAttributionReport } from "@/lib/creative/scoring";
 import type { CopyFramework, Creative, SocialPlatform } from "@/lib/types";
 
@@ -116,9 +119,29 @@ export async function generateNextVariant(
     return { creative: null, reason: "No campaigns yet." };
   }
 
-  const campaign = campaignId
-    ? campaigns.find((c) => c.id === campaignId)
-    : campaigns[0];
+  // Roam is a general organic agent, not a single-product toy. Without an
+  // explicit campaign, work on the product that went longest without a new
+  // ad, so the autonomous loop rotates through every product instead of
+  // always iterating the first one.
+  let campaign: (typeof campaigns)[number] | undefined;
+  if (campaignId) {
+    campaign = campaigns.find((c) => c.id === campaignId);
+  } else {
+    const allCreatives = await listCreatives();
+    const lastWorked = new Map<string, number>();
+    for (const creative of allCreatives) {
+      const at = new Date(creative.created_at).getTime();
+      lastWorked.set(
+        creative.campaign_id,
+        Math.max(lastWorked.get(creative.campaign_id) ?? 0, at)
+      );
+    }
+    campaign = [...campaigns].sort(
+      (a, b) =>
+        (lastWorked.get(a.id) ?? 0) - (lastWorked.get(b.id) ?? 0) ||
+        new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    )[0];
+  }
   if (!campaign) {
     return { creative: null, reason: "Campaign not found." };
   }
@@ -135,6 +158,7 @@ export async function generateNextVariant(
 
   const vision = await analyzeAsset(productAsset);
   const brief = buildPerformanceBrief(existing, report, nextFramework);
+  const settings = await getSettings();
 
   const { creatives } = await generateCreatives({
     campaign,
@@ -146,6 +170,9 @@ export async function generateNextVariant(
     lockedStyle:
       (report.topStyle?.key as Creative["payload"]["visual_style"]) ??
       vision?.suggested_style,
+    // The autonomous loop must sound like the same account as manual runs.
+    brandContext: brandBrief(settings.brand_profile),
+    brand: settings.brand_profile,
   });
 
   const created = creatives[0];
@@ -153,13 +180,24 @@ export async function generateNextVariant(
     return { creative: null, reason: "The model returned no variant." };
   }
 
-  const rendered = await renderCreativeAd(
+  let rendered = await renderCreativeAd(
     created,
     campaign,
     productAsset,
     formatForPlatform(created.platform),
     created.payload.visual_style
   );
+
+  // Autonomous posts are organic-first, so the challenger ships as a reel too.
+  try {
+    const reel = await renderCreativeReel(rendered, campaign, productAsset, {
+      format: rendered.platform === "youtube" ? "landscape" : "story",
+      style: rendered.payload.visual_style,
+    });
+    rendered = reel.creative;
+  } catch {
+    // Keep the still image usable if ffmpeg is unavailable.
+  }
 
   // Keep the vision notes & framework attribution on the draft so the canvas explains the angle.
   const withNotes = await updateCreative(rendered.id, {
