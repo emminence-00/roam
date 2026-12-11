@@ -1,0 +1,22 @@
+# Dependencies and build output
+node_modules/
+.next/
+out/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+.next-ui-*/
+__pycache__/
+*.py[cod]
+
+# Local environment and secrets
+.env*
+!.env.example
+data/.roam-token-secret
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp

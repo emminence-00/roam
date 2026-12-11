@@ -1,0 +1,809 @@
+import { NextResponse } from "next/server";
+import {
+  createCampaign,
+  getAsset,
+  getCampaign,
+  getSettings,
+  saveToolResult,
+  updateCampaign,
+  updateCreative,
+} from "@/lib/db";
+import {
+  analyzeAssets,
+  extractSourceContextFromInstruction,
+  generateCreatives,
+  inspectRenderedCreativeVideo,
+  reviewCreativeBatch,
+} from "@/lib/creative/engine";
+import { brandBrief } from "@/lib/creative/brand";
+import { researchMarketLandscape, researchTrendSignals } from "@/lib/intelligence/trends";
+import { generateProductMotionClip } from "@/lib/creative/generative-video";
+import { formatForPlatform, renderCreativeAd } from "@/lib/creative/render";
+import { renderCreativeReel } from "@/lib/creative/video";
+import { generateStrictJson } from "@/lib/llm";
+import type { CanvasEvent, CanvasMessage, CanvasStep } from "@/lib/canvas/types";
+import type { Asset, Creative, SocialPlatform } from "@/lib/types";
+import type { VisionNotes } from "@/lib/creative/engine";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
+interface PipelineRequest {
+  campaign_id?: string;
+  /** Free-form instruction from the user ("make it punchier for TikTok"). */
+  instruction?: string;
+  asset_id?: string | null;
+  asset_ids?: string[];
+  platforms?: string[];
+  variants?: number;
+}
+
+function sseEvent(event: CanvasEvent): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+/** Turns a free-form instruction into a short, human-readable campaign name. */
+function campaignNameFrom(instruction: string): string {
+  const firstSentence = instruction.split(/[.\n!?]/)[0]?.trim() ?? "";
+  const cleaned = firstSentence.replace(/\s+/g, " ");
+  if (!cleaned) return "New product";
+  return cleaned.length > 42 ? `${cleaned.slice(0, 41).trimEnd()}…` : cleaned;
+}
+
+type RequestIntent =
+  | { intent: "conversation"; reply: string }
+  | { intent: "production" };
+
+async function decideRequestIntent(
+  instruction: string,
+  hasCampaign: boolean
+): Promise<RequestIntent> {
+  const result = await generateStrictJson<unknown>({
+    system: [
+      "You are the decision-making assistant inside Roam, an AI social-ad workspace.",
+      "Classify the user's latest message as either conversation or production.",
+      "Choose production only when the user clearly asks to create, revise, render, or plan marketing content.",
+      "Greetings, thanks, opinions, complaints, and questions are conversation; never launch production for them.",
+      hasCampaign
+        ? "An active campaign exists, so clear instructions about changing or creating its ads are production."
+        : "No active campaign is selected; if the request lacks a clear product or marketing task, respond conversationally and ask a useful follow-up.",
+      "For conversation, address the actual message briefly. Avoid generic 'How can I help?' filler; for a greeting, introduce one relevant Roam capability and ask one specific follow-up. Do not claim work was done or use a fixed response template.",
+      'Return one JSON object: {"intent":"conversation"|"production","reply":"natural response for conversation"}',
+    ].join(" "),
+    userPrompt: JSON.stringify({ message: instruction }),
+    maxTokens: 500,
+  });
+
+  const value = result.data;
+  if (!value || typeof value !== "object") {
+    throw new Error("The agent could not decide how to handle this message. Please try again.");
+  }
+  const intent = (value as { intent?: unknown }).intent;
+  if (intent === "production") return { intent };
+  if (intent === "conversation") {
+    const reply = (value as { reply?: unknown }).reply;
+    if (typeof reply !== "string" || !reply.trim()) {
+      throw new Error("The agent returned an empty conversational reply. Please try again.");
+    }
+    return { intent, reply: reply.trim().slice(0, 1200) };
+  }
+  throw new Error("The agent returned an invalid request decision. Please try again.");
+}
+
+function researchNiche(settingsNiche: string | null | undefined, vision: VisionNotes | null, productName: string): string {
+  const configured = (settingsNiche ?? "").trim();
+  // Ignore the accidental demo default seeded by older Roam versions.
+  const legacyDemoNiche = /indie coffee gear|home espresso rituals/i.test(configured);
+  const userNiche = configured && !legacyDemoNiche ? configured : "";
+  return [vision?.product_summary, userNiche, productName]
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 700);
+}
+
+function serializeVisionNotes(vision: VisionNotes | null): string | null {
+  if (!vision) return null;
+  return `${vision.product_summary}\n\n[ROAM_VISION_JSON]\n${JSON.stringify(vision)}\n[/ROAM_VISION_JSON]`;
+}
+
+function parseVisionNotes(notes: string | null | undefined): VisionNotes | null {
+  if (!notes) return null;
+  const match = notes.match(/\[ROAM_VISION_JSON\]\s*([\s\S]*?)\s*\[\/ROAM_VISION_JSON\]/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]) as VisionNotes;
+    return parsed && typeof parsed.product_summary === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Chooses where the ad should run.
+ *
+ * The user does not pick platforms: photos go to Instagram and TikTok,
+ * footage also goes to YouTube because YouTube only accepts video.
+ */
+function choosePlatforms(assetKind: "image" | "video" | null): SocialPlatform[] {
+  if (assetKind === "video") return ["instagram", "tiktok", "youtube"];
+  return ["instagram", "tiktok"];
+}
+
+/**
+ * The agent's product pipeline, streamed.
+ *
+ * The user drops a product photo (or asks for a new campaign) and Roam walks
+ * through the real work: read the brief, look at the media, write the copy,
+ * render the ad image, then stop and wait for a human to approve publishing.
+ *
+ * Every step emits an event as it happens, so the UI can narrate the work
+ * instead of showing a spinner.
+ */
+export async function POST(req: Request) {
+  let body: PipelineRequest;
+  try {
+    body = (await req.json()) as PipelineRequest;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  const encoder = new TextEncoder();
+  const messageId = crypto.randomUUID();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: CanvasEvent) => {
+        controller.enqueue(encoder.encode(sseEvent(event)));
+      };
+
+      const steps: CanvasStep[] = [];
+      const pushStep = (
+        id: string,
+        label: string,
+        detail: string,
+        status: CanvasStep["status"]
+      ) => {
+        const existing = steps.find((s) => s.id === id);
+        const next: CanvasStep = { id, label, detail, status };
+        if (existing) {
+          Object.assign(existing, next);
+        } else {
+          steps.push(next);
+        }
+        send({ type: "step", messageId, step: next });
+      };
+
+      const message: CanvasMessage = {
+        id: messageId,
+        role: "agent",
+        createdAt: new Date().toISOString(),
+        blocks: [],
+      };
+      send({ type: "message", message });
+
+      const fail = (messageText: string) => {
+        pushStep("pipeline", "Pipeline", messageText, "error");
+        send({
+          type: "block",
+          messageId,
+          block: { kind: "error", message: messageText },
+        });
+        send({ type: "error", message: messageText });
+        controller.close();
+      };
+
+      try {
+        const hasSubmittedMedia = Boolean(
+          (typeof body.asset_id === "string" && body.asset_id.trim()) ||
+          body.asset_ids?.some((id) => typeof id === "string" && id.trim())
+        );
+        if (!hasSubmittedMedia && body.instruction?.trim()) {
+          const decision = await decideRequestIntent(
+            body.instruction.trim(),
+            Boolean(body.campaign_id)
+          );
+          if (decision.intent === "conversation") {
+            send({
+              type: "block",
+              messageId,
+              block: { kind: "text", text: decision.reply },
+            });
+            send({ type: "done", messageId });
+            controller.close();
+            return;
+          }
+        }
+
+        /* ------------------------------------------------------ 1. the brief */
+        pushStep(
+          "brief",
+          "Read the brief",
+          "Collecting product, offer and audience",
+          "running"
+        );
+
+        const settings = await getSettings();
+        const sourceContext = await extractSourceContextFromInstruction(
+          body.instruction
+        );
+        const enrichedInstruction = [
+          body.instruction?.trim(),
+          sourceContext
+            ? `Extracted reference from ${sourceContext.url} (${sourceContext.title}): ${sourceContext.summary.slice(0, 1200)}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const requestedAssetIds = body.asset_ids?.length
+          ? body.asset_ids
+          : body.asset_id
+            ? [body.asset_id]
+            : [];
+        const assetIds = [...new Set(requestedAssetIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))];
+        if (assetIds.length > 12) throw new Error("A campaign can include up to 12 media files. Remove some files and try again.");
+        const assets = (
+          await Promise.all(assetIds.map((id) => getAsset(id)))
+        ).filter((a): a is NonNullable<typeof a> => a !== null);
+        const asset = assets[0] ?? null;
+        const hasInstruction = Boolean(body.instruction?.trim());
+
+        let campaign = body.campaign_id
+          ? await getCampaign(body.campaign_id)
+          : null;
+
+        // If the user dropped media with no text, look at the media first,
+        // ask follow-up questions, and wait for their reply before generating ads.
+        if (!campaign && asset && !hasInstruction) {
+          pushStep(
+            "vision",
+            "Look at the media",
+            "Reading the uploaded media with the vision model",
+            "running"
+          );
+          let vision: VisionNotes | null = null;
+          try {
+            vision = await analyzeAssets(assets);
+          } catch (error) {
+            throw new Error(error instanceof Error ? error.message : "Uploaded media could not be analyzed.");
+          }
+          const combinedSummary = vision?.product_summary ?? "";
+          if (vision) {
+            pushStep("vision", "Look at the media", combinedSummary.slice(0, 120), "done");
+            send({ type: "block", messageId, block: { kind: "vision", notes: vision } });
+          } else {
+            pushStep("vision", "Look at the media", "No vision analysis available for the supplied files", "skipped");
+          }
+
+          const draftName = vision?.product_summary
+            ? campaignNameFrom(vision.product_summary)
+            : "New product";
+          campaign = await createCampaign({
+            name: draftName,
+            product_name: draftName,
+            product_url: null,
+            audience: null,
+            brand_voice: null,
+            goal: "Organic reach and product discovery",
+            notes: serializeVisionNotes(vision),
+          });
+          send({ type: "campaign", campaign });
+
+          pushStep(
+            "brief",
+            "Read the brief",
+            "Waiting for the product or brand name",
+            "done"
+          );
+
+          send({
+            type: "block",
+            messageId,
+            block: {
+              kind: "questions",
+              intro: combinedSummary
+                ? `I inspected your media (${combinedSummary}). I only need the product or brand name. I'll infer the rest from the brief and research.`
+                : "I received your upload. What is the product or brand name? I'll handle the campaign strategy.",
+              questions: [
+                {
+                  id: "product",
+                  prompt: "Product or brand name:",
+                  options: [],
+                  allowCustom: true,
+                  customPlaceholder: "Enter the name, or the name you want customers to remember...",
+                },
+              ],
+            },
+          });
+          send({ type: "done", messageId });
+          controller.close();
+          return;
+        }
+
+        if (!campaign) {
+          const productName =
+            sourceContext?.title ||
+            body.instruction?.trim() ||
+            "New product";
+          campaign = await createCampaign({
+            name: campaignNameFrom(
+              sourceContext?.title || body.instruction || productName
+            ),
+            product_name: productName,
+            product_url: sourceContext?.url ?? null,
+            audience: null,
+            brand_voice: null,
+            goal: "Organic reach and product discovery",
+            notes: enrichedInstruction || null,
+          });
+        } else if (hasInstruction && enrichedInstruction) {
+          const updatedNotes = [campaign.notes, enrichedInstruction]
+            .filter(Boolean)
+            .join("\n\n");
+          const suppliedProductName = body.instruction?.match(/(?:product or brand name|product name)\s*:\s*(.+)/i)?.[1]?.trim();
+          const shouldRename =
+            campaign.product_name === "New product" ||
+            campaign.product_name.endsWith("…");
+          const updatedName = suppliedProductName
+            ? suppliedProductName.slice(0, 100)
+            : shouldRename
+              ? campaignNameFrom(body.instruction!)
+              : campaign.product_name;
+          campaign =
+            (await updateCampaign(campaign.id, {
+              name: updatedName,
+              product_name: updatedName,
+              notes: updatedNotes,
+              goal: campaign.goal || "Organic reach and product discovery",
+            })) ?? campaign;
+        }
+
+        // The client keeps working on this product for follow-up requests.
+        send({ type: "campaign", campaign });
+
+        pushStep(
+          "brief",
+          "Read the brief",
+          `${campaign.product_name}${campaign.offer ? ` · ${campaign.offer}` : ""}`,
+          "done"
+        );
+
+        /* --------------------------------------------------- 2. look at media */
+        pushStep(
+          "vision",
+          "Look at the media",
+          asset
+            ? "Reading the product shot with the vision model"
+            : "No media attached, writing from the brief alone",
+          "running"
+        );
+
+        // New uploads always win over a campaign's previously cached vision
+        // notes. Otherwise a follow-up upload can silently reuse the old
+        // product analysis and never dispatch the new image to the model.
+        let vision: VisionNotes | null = null;
+        if (assets.length) {
+          try {
+            vision = await analyzeAssets(assets);
+          } catch (error) {
+            throw new Error(error instanceof Error ? error.message : "Uploaded media could not be analyzed.");
+          }
+        } else {
+          vision = parseVisionNotes(campaign.notes);
+        }
+        if (vision) {
+          pushStep(
+            "vision",
+            "Look at the media",
+            `${vision.product_summary.slice(0, 120)}`,
+            "done"
+          );
+          send({
+            type: "block",
+            messageId,
+            block: { kind: "vision", notes: vision },
+          });
+          const detectedName = (vision.product_name ?? "").trim();
+          if (detectedName && detectedName.length <= 80 && !/^(unknown|not visible|unclear|n\/a)$/i.test(detectedName)) {
+            campaign = (await updateCampaign(campaign.id, {
+              product_name: detectedName,
+              name: detectedName,
+              notes: serializeVisionNotes(vision),
+            })) ?? campaign;
+            send({ type: "campaign", campaign });
+          }
+        } else {
+          pushStep(
+            "vision",
+            "Look at the media",
+            asset
+              ? "No vision analysis available for this file"
+              : "Skipped, no media attached",
+            "skipped"
+          );
+        }
+
+        /* ------------------------------------------------------ 3. write copy */
+        pushStep(
+          "copy",
+          "Write the ads",
+          "Generating platform-native hooks and captions",
+          "running"
+        );
+
+        const wantsReelVideo =
+          /\b(reel|video|short|shorts|tiktok|mp4)\b/i.test(
+            body.instruction ?? ""
+          );
+        const hasVideoFootage = assets.some((item) => item.kind === "video");
+        const platforms =
+          hasVideoFootage || wantsReelVideo
+            ? (["instagram", "tiktok", "youtube"] as SocialPlatform[])
+            : choosePlatforms(asset?.kind ?? null);
+        const variants = 2;
+        let trendContext: NonNullable<Parameters<typeof generateCreatives>[0]["trendContext"]> = [];
+        let trendBrief = "";
+        let marketBrief = "";
+        if (process.env.TAVILY_API_KEY?.trim()) {
+          pushStep(
+            "trends",
+            "Research the market",
+            "Scanning platform-native formats, category conversations and competitor positioning",
+            "running"
+          );
+          const research = await Promise.all(
+            platforms.map((platform) =>
+              researchTrendSignals(
+                researchNiche(settings.niche, vision, campaign.product_name),
+                platform,
+                campaign.product_name
+              )
+            )
+          );
+          const uniqueSignals = research
+            .flatMap((result) => result.signals)
+            .filter((signal, index, all) => all.findIndex((item) => item.url === signal.url) === index)
+            .sort((a, b) => b.priorityScore - a.priorityScore)
+            .slice(0, 8);
+          trendContext = uniqueSignals.map((signal) => ({
+            title: signal.title,
+            url: signal.url,
+            published_at: signal.publishedAt,
+            summary: signal.summary,
+            priority_score: signal.priorityScore,
+            priority_reasons: signal.priorityReasons,
+            breakdown: signal.breakdown,
+          }));
+          // Preserve a reference explicitly selected in the discovery UI.
+          const selectedReference = (body.instruction ?? "").match(/https?:\/\/[^\s)]+/i)?.[0];
+          if (selectedReference && !trendContext.some((item) => item.url === selectedReference)) {
+            trendContext.unshift({ title: "User-selected creative reference", url: selectedReference });
+          }
+          trendBrief = [
+            selectedReference ? `USER-SELECTED REFERENCE TO STUDY: ${selectedReference}` : "",
+            uniqueSignals.length
+              ? [
+                  "SOURCE-BACKED TREND SIGNALS (search-index evidence, not official platform rankings):",
+                  ...uniqueSignals.map((signal) => `- ${signal.title} | ${signal.publishedAt ?? "date not supplied"} | research priority ${signal.priorityScore}/100 | ${signal.summary} | creative breakdown: ${JSON.stringify(signal.breakdown)} | Source: ${signal.url}`),
+                ].join("\n")
+              : research.map((result) => result.note).join(" "),
+            "Analyze the selected reference's high-level hook, pacing, storytelling mechanic, shot language, transitions, and payoff. Adapt the principles to this product. Do not copy footage, script, creator identity, watermark, or distinctive exact execution.",
+          ].filter(Boolean).join("\n\n");
+          pushStep(
+            "trends",
+            "Research the market",
+            uniqueSignals.length
+              ? `${uniqueSignals.length} trend references found across ${platforms.length} platforms`
+              : "No verified trend sources found; no trend claims will be invented",
+            "done"
+          );
+          const market = await researchMarketLandscape(
+            campaign.product_name,
+            researchNiche(settings.niche, vision, campaign.product_name),
+            campaign.product_url
+          );
+          marketBrief = [
+            "COMPETITOR AND CATEGORY RESEARCH (public indexed sources; not verified market-share data):",
+            market.note,
+            ...market.competitors.map((item) => `Competitor/alternative lead: ${item.title} | ${item.summary} | ${item.url}`),
+            ...market.categorySignals.map((item) => `Category signal: ${item.title} | ${item.summary} | ${item.url}`),
+            "Use this research to identify category conventions, underserved customer questions, and differentiation opportunities. Do not copy competitors' claims or imply these sources prove market leadership.",
+          ].join("\n");
+        } else {
+          pushStep("trends", "Research the market", "TAVILY_API_KEY is not configured; proceeding without pretending live research happened", "skipped");
+        }
+        if (trendContext.length || marketBrief) {
+          const researchSummary = [
+            trendContext.length ? `Trend references reviewed: ${trendContext.length}.` : "No source-backed trend references found.",
+            marketBrief ? marketBrief.slice(0, 2200) : "Competitor research unavailable.",
+            trendContext.slice(0, 5).map((item) => `• ${item.title}: ${item.url}`).join("\n"),
+          ].filter(Boolean).join("\n\n");
+          send({ type: "block", messageId, block: { kind: "text", text: `Market research\n${researchSummary}` } });
+        }
+
+        const { creatives, tokensUsed } = await generateCreatives({
+          campaign,
+          asset,
+          platforms,
+          variantsPerPlatform: variants,
+          extraNotes: [enrichedInstruction || body.instruction, trendBrief, marketBrief].filter(Boolean).join("\n\n"),
+          trendContext,
+          vision,
+          lockedStyle: vision?.suggested_style,
+          brandContext: brandBrief(settings.brand_profile),
+          brand: settings.brand_profile,
+        });
+
+        const scored = creatives
+          .map((creative) => creative.payload.preflight)
+          .filter((report): report is NonNullable<typeof report> => Boolean(report));
+        const bestScore = scored.length
+          ? Math.max(...scored.map((report) => report.total))
+          : null;
+        const flagged = scored.filter((report) => report.grade === "D").length;
+
+        pushStep(
+          "copy",
+          "Write the ads",
+          [
+            `${creatives.length} creatives across ${platforms.length} platforms`,
+            bestScore !== null ? `best preflight ${bestScore}/10` : null,
+            flagged > 0 ? `${flagged} need a fix` : null,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          "done"
+        );
+
+        for (const creative of creatives) {
+          send({
+            type: "block",
+            messageId,
+            block: { kind: "creative", creative, campaign },
+          });
+        }
+
+        /* ----------------------------------------------- 4. produce the video */
+        pushStep(
+          "production",
+          "Plan the production",
+          "Checking the storyboard, spoken script, shot direction and sound cues",
+          "running"
+        );
+        const plannedScenes = creatives.reduce(
+          (total, creative) => total + (creative.payload.scene_plan?.length ?? 0), 0
+        );
+        const narratedCreatives = creatives.filter(
+          (creative) => Boolean(creative.payload.voiceover?.trim() || creative.payload.scene_plan?.some((scene) => scene.voiceover?.trim()))
+        ).length;
+        const missingStoryboards = creatives.filter(
+          (creative) => (creative.payload.scene_plan?.length ?? 0) < 3
+        ).length;
+        pushStep(
+          "production",
+          "Plan the production",
+          `${plannedScenes} planned shots · ${narratedCreatives}/${creatives.length} voiceover scripts${missingStoryboards ? ` · ${missingStoryboards} need storyboard attention` : ""}`,
+          "done"
+        );
+
+        /* ----------------------------------------------------- 5. render ads */
+        pushStep(
+          "render",
+          "Render the ads",
+          "Compositing the product photo into PNG ads and MP4 reels",
+          "running"
+        );
+
+        let rendered = 0;
+        let reels = 0;
+        const renderErrors: string[] = [];
+        const qualityReports: Array<NonNullable<Creative["payload"]["production_qa"]>> = [];
+        const productionCreatives: Creative[] = [];
+        const imageAssets = assets.filter((item) => item.kind === "image");
+        const videoAssets = assets.filter((item) => item.kind === "video");
+        let creativeRenderIndex = 0;
+        // One billed generative hero clip per run, reused as source footage for
+        // the variant edits. Raw uploaded video always takes precedence.
+        let generatedMotionAsset: import("@/lib/types").Asset | null | undefined;
+        for (const creative of creatives) {
+          try {
+            const imageAsset = imageAssets.length
+              ? imageAssets[creativeRenderIndex % imageAssets.length]
+              : asset?.kind === "image" ? asset : null;
+            const productAsset = imageAsset ?? asset ??
+              (creative.asset_id ? await getAsset(creative.asset_id) : null);
+            const rawFootage = videoAssets.length
+              ? videoAssets[creativeRenderIndex % videoAssets.length]
+              : null;
+            creativeRenderIndex += 1;
+
+            let updated = await renderCreativeAd(
+              creative,
+              campaign,
+              productAsset,
+              formatForPlatform(creative.platform),
+              vision?.suggested_style
+            );
+
+            // If no raw footage was supplied, optionally generate a real motion
+            // clip from the product image. This is opt-in because provider usage
+            // is billed; without it Roam assembles the user's footage locally.
+            let reelSource = rawFootage ?? productAsset;
+            if (!rawFootage && productAsset?.kind === "image" && process.env.ROAM_GENERATIVE_VIDEO_ENABLED === "true") {
+              try {
+                if (generatedMotionAsset === undefined) {
+                  generatedMotionAsset = await generateProductMotionClip(creative, campaign, productAsset);
+                }
+                reelSource = generatedMotionAsset ?? productAsset;
+              } catch (generationError) {
+                generatedMotionAsset = null;
+                renderErrors.push(generationError instanceof Error ? generationError.message : "Generative video failed");
+              }
+            }
+
+            // Every concept gets a platform-specific MP4 cut. Raw uploaded footage
+            // is preferred; otherwise the optional image-to-video provider is used,
+            // then the local motion-graphics renderer is the honest fallback.
+            try {
+              const reel = await renderCreativeReel(
+                updated,
+                campaign,
+                reelSource,
+                {
+                  // This pipeline creates short-form vertical content on all
+                  // three platforms, including YouTube Shorts.
+                  format: "story",
+                  style: vision?.suggested_style,
+                  additionalAssets: assets,
+                }
+              );
+              updated = reel.creative;
+              if (updated.payload.production_qa) qualityReports.push(updated.payload.production_qa);
+              reels += 1;
+            } catch (reelError) {
+              // Keep the rendered image usable if video encoding fails, but make
+              // the missing reel explicit in the job and review record.
+              renderErrors.push(reelError instanceof Error ? reelError.message : "Video render failed");
+            }
+
+            productionCreatives.push(updated);
+            send({
+              type: "block",
+              messageId,
+              block: { kind: "creative", creative: updated, campaign },
+            });
+            rendered += 1;
+          } catch (err) {
+            // A render failure should not sink the whole batch: the copy is
+            // still usable and can be rendered again from the canvas.
+            renderErrors.push(
+              err instanceof Error ? err.message : "Unknown render error"
+            );
+          }
+        }
+
+        pushStep(
+          "render",
+          "Render the ads",
+          rendered > 0
+            ? `${rendered} image${rendered === 1 ? "" : "s"} and ${reels} vertical video${reels === 1 ? "" : "s"} ready to review${renderErrors.length ? ` · ${renderErrors.length} production issue(s)` : ""}`
+            : renderErrors[0]
+              ? `Could not render: ${renderErrors[0]}`
+              : "Could not render the ads, you can retry from the card",
+          rendered > 0 ? "done" : "error"
+        );
+
+        /* ---------------------------------------- 6. inspect rendered frames */
+        pushStep(
+          "visual_review",
+          "Inspect the rendered video",
+          "Sampling the exported MP4s to check product visibility, framing, text placement and visual continuity",
+          "running"
+        );
+        const visuallyReviewedCreatives: Creative[] = [];
+        for (const creative of productionCreatives) {
+          const videoId = creative.payload.rendered_video_id;
+          if (!videoId) {
+            visuallyReviewedCreatives.push(creative);
+            continue;
+          }
+          const videoAsset = await getAsset(videoId);
+          const visualReview = videoAsset ? await inspectRenderedCreativeVideo(videoAsset) : null;
+          const updated = visualReview
+            ? await updateCreative(creative.id, {
+                payload: { ...creative.payload, rendered_visual_review: visualReview },
+              })
+            : creative;
+          visuallyReviewedCreatives.push(updated);
+        }
+        const visualReviewCount = visuallyReviewedCreatives.filter((creative) => creative.payload.rendered_visual_review).length;
+        pushStep(
+          "visual_review",
+          "Inspect the rendered video",
+          `${visualReviewCount}/${visuallyReviewedCreatives.length} exports received visual frame inspection; full playback still requires a human`,
+          visualReviewCount === visuallyReviewedCreatives.length && visualReviewCount > 0 ? "done" : "skipped"
+        );
+
+        /* --------------------------------------------- 7. technical quality */
+        pushStep(
+          "quality",
+          "Check the exports",
+          "Inspecting runtime, platform dimensions and audio tracks",
+          "running"
+        );
+        const technicalPasses = qualityReports.filter((report) => report.score === 100).length;
+        const silentExports = qualityReports.filter((report) => report.audio_mode === "silent").length;
+        pushStep(
+          "quality",
+          "Check the exports",
+          qualityReports.length
+            ? `${technicalPasses}/${qualityReports.length} passed technical checks${silentExports ? ` · ${silentExports} silent export(s)` : ""}`
+            : "No video export was available to inspect",
+          qualityReports.length && technicalPasses === qualityReports.length ? "done" : "error"
+        );
+
+        /* ------------------------------------------ 8. creative director QA */
+        pushStep(
+          "review",
+          "Review the creative",
+          "Checking concept originality, claim support, storyboard feasibility, pacing and export evidence",
+          "running"
+        );
+        const reviewInputs = creatives.map((creative) =>
+          visuallyReviewedCreatives.find((item) => item.id === creative.id) ??
+          productionCreatives.find((item) => item.id === creative.id) ?? creative
+        );
+        const reviewedCreatives = await reviewCreativeBatch(reviewInputs, campaign);
+        const readyCount = reviewedCreatives.filter((creative) => creative.payload.production_review?.verdict === "ready").length;
+        const reviseCount = reviewedCreatives.filter((creative) => creative.payload.production_review?.verdict === "revise").length;
+        pushStep(
+          "review",
+          "Review the creative",
+          `${readyCount} ready for human review · ${reviseCount} flagged for revision · all exports still require your approval`,
+          "done"
+        );
+        for (const creative of reviewedCreatives) {
+          send({ type: "block", messageId, block: { kind: "creative", creative, campaign } });
+        }
+
+        /* --------------------------------------------------- 9. human gate */
+        pushStep(
+          "publish",
+          "Publish",
+          "Waiting for your approval before anything goes live",
+          "pending"
+        );
+
+        await saveToolResult("canvas_pipeline", {
+          campaign_id: campaign.id,
+          asset_id: asset?.id ?? null,
+          platforms,
+          variants,
+          creative_ids: creatives.map((c) => c.id),
+          reviewed_creative_ids: reviewedCreatives.map((c) => c.id),
+          market_research_enabled: Boolean(process.env.TAVILY_API_KEY?.trim()),
+          generative_video_enabled: process.env.ROAM_GENERATIVE_VIDEO_ENABLED === "true" && Boolean(process.env.FAL_KEY?.trim()),
+          tokens_used: tokensUsed,
+        });
+
+        send({ type: "done", messageId });
+        controller.close();
+      } catch (err) {
+        fail(
+          err instanceof Error
+            ? err.message
+            : "The pipeline failed. Check that an LLM provider is configured in Settings."
+        );
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
