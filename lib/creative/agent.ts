@@ -287,7 +287,7 @@ export async function generateNextVariant(
     });
     rendered = reel.creative;
   } catch {
-    // Keep the still image usable if ffmpeg is unavailable.
+    // Keep the still image usable if Remotion rendering fails.
   }
 
   // Keep the vision notes & framework attribution on the draft so the canvas explains the angle.
