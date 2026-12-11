@@ -33,6 +33,9 @@ interface PlatformSetup {
   source: "database" | "env" | null;
   clientId: string;
   hasSecret: boolean;
+  problem: string | null;
+  webhookUrl: string | null;
+  webhookVerifyTokenConfigured: boolean;
 }
 
 interface PlatformInfo {
@@ -99,6 +102,15 @@ const YOUTUBE_CATEGORIES: Array<{ value: string; label: string }> = [
   { value: "28", label: "Science & Technology" },
 ];
 
+/** Origin of a URL, or "" when the value is not a valid absolute URL. */
+function originOf(value: string): string {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return "";
+  }
+}
+
 /** Where the user creates the OAuth app, and what its fields are called. */
 const APP_SETUP: Record<
   SocialPlatform,
@@ -116,9 +128,11 @@ const APP_SETUP: Record<
     idLabel: "Instagram App ID",
     secretLabel: "Instagram App Secret",
     steps: [
-      "Create an app and add the Instagram product → API setup with Instagram login.",
-      "Copy the Instagram App ID and App Secret into the fields below.",
-      "In Business login settings, paste the redirect URI shown below.",
+      "Create an app, add the Instagram product, then choose API setup with Instagram login.",
+      "Open Business login settings and copy the Instagram App ID — not the Meta App ID. Both are on that screen.",
+      "Paste the redirect URI from below into Valid OAuth redirect URIs.",
+      "While the app is in Development mode, add the Instagram account you want to connect under App roles → Instagram testers.",
+      "Under Webhooks, set the callback URL shown above and the value of INSTAGRAM_WEBHOOK_VERIFY_TOKEN as the verify token.",
     ],
   },
   tiktok: {
@@ -157,7 +171,35 @@ export function PlatformSettingsPanel({
     Record<string, { clientId: string; clientSecret: string }>
   >({});
 
+  useEffect(() => {
+    if (!data?.platforms) return;
+    setSetupOpen((current) => {
+      const next = { ...current };
+      for (const platform of data.platforms) {
+        if (next[platform.id] === undefined) {
+          next[platform.id] = !platform.connected && platform.setup?.configured === false;
+        }
+      }
+      return next;
+    });
+  }, [data]);
+
   const effective: PublishingConfig = { ...DEFAULT_CONFIG, ...(config ?? {}) };
+
+  // The browser origin is what the provider will actually be redirecting back
+  // to, so compare it with the configured URL and warn on a mismatch.
+  const [currentOrigin, setCurrentOrigin] = useState("");
+  useEffect(() => {
+    setCurrentOrigin(window.location.origin);
+  }, []);
+
+  const effectiveAppUrl = (effective.app_url ?? data?.app_url ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  const appUrlMismatch =
+    Boolean(currentOrigin) &&
+    Boolean(effectiveAppUrl) &&
+    originOf(effectiveAppUrl) !== currentOrigin;
 
   const load = useCallback(async () => {
     try {
@@ -191,17 +233,12 @@ export function PlatformSettingsPanel({
       });
       const payload = await res.json();
       if (!res.ok) throw new Error(payload.error ?? "Could not start connection");
-      window.open(payload.url, "_blank", "noopener,noreferrer");
-      toast.success(
-        payload.is_connect_page
-          ? "Connect page opened. Pick the account there."
-          : "Authorize in the opened tab, then refresh."
-      );
+      // OAuth works best as a same-tab redirect (avoids popup blockers and lost state).
+      window.location.assign(payload.url);
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Could not start connection"
       );
-    } finally {
       setBusy(null);
     }
   }
@@ -334,7 +371,9 @@ export function PlatformSettingsPanel({
       {!data?.configured && (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
           {data?.error ??
-            "No platform app is set up yet. Open App setup on a platform below, paste its credentials, then press Connect. Nothing to edit on the server."}
+            (data?.platforms.some((platform) => platform.setup?.problem)
+              ? "A saved platform app needs fixing before you can connect. Open its App setup below — the client ID is not valid."
+              : "No platform app is set up yet. Open App setup on a platform below, paste its credentials, then press Connect. Nothing to edit on the server.")}
         </div>
       )}
 
@@ -360,6 +399,48 @@ export function PlatformSettingsPanel({
           {data?.app_url ? ` (${data.app_url})` : ""}. Applied when you save
           these settings.
         </p>
+
+        {appUrlMismatch && (
+          <div className="mt-1 space-y-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] text-amber-700 dark:text-amber-300">
+            <p>
+              You are on <span className="font-mono">{currentOrigin}</span>, but
+              OAuth will redirect to{" "}
+              <span className="font-mono">{effectiveAppUrl}</span>. Providers
+              reject a callback that is not registered, which shows up as
+              &quot;URL not found&quot;.
+            </p>
+            <p>
+              Register this exact redirect URI in the provider&apos;s app
+              settings:{" "}
+              <span className="break-all font-mono">
+                {currentOrigin}/api/platforms/callback
+              </span>
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[10px]"
+                onClick={() => update({ app_url: currentOrigin })}
+              >
+                Use this URL
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-[10px]"
+                onClick={() =>
+                  void copyRedirectUri(`${currentOrigin}/api/platforms/callback`)
+                }
+              >
+                <Copy className="mr-1 size-3" />
+                Copy redirect URI
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {data?.platforms.map((platform) => (
@@ -379,6 +460,11 @@ export function PlatformSettingsPanel({
               {platform.account?.reauthRequired && (
                 <Badge variant="outline" className="text-[10px]">
                   needs reconnect
+                </Badge>
+              )}
+              {platform.setup?.problem && !platform.connected && (
+                <Badge variant="destructive" className="text-[10px]">
+                  app id invalid
                 </Badge>
               )}
             </div>
@@ -407,12 +493,15 @@ export function PlatformSettingsPanel({
                   onClick={() => connect(platform.id)}
                   disabled={
                     busy === platform.id ||
-                    platform.setup?.configured === false
+                    platform.setup?.configured === false ||
+                    Boolean(platform.setup?.problem)
                   }
                   title={
-                    platform.setup?.configured === false
-                      ? `Add its ${platform.setup.missing.join(" and ")} in App setup below`
-                      : undefined
+                    platform.setup?.problem
+                      ? platform.setup.problem
+                      : platform.setup?.configured === false
+                        ? `Add its ${platform.setup.missing.join(" and ")} in App setup below`
+                        : undefined
                   }
                 >
                   {busy === platform.id ? (
@@ -431,6 +520,27 @@ export function PlatformSettingsPanel({
             {platform.media === "video" && " Video only."}
             {platform.requiresTitle && " A title is required."}
           </p>
+
+          {platform.setup?.problem && !platform.connected && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-[11px] leading-5 text-destructive">
+              <p className="font-semibold">Connect is blocked: the saved app ID will not work.</p>
+              <p className="mt-0.5">{platform.setup.problem}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2 h-7 border-destructive/40 text-[10px] text-destructive"
+                onClick={() =>
+                  setSetupOpen((current) => ({
+                    ...current,
+                    [platform.id]: true,
+                  }))
+                }
+              >
+                Fix app setup
+              </Button>
+            </div>
+          )}
 
           <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -475,6 +585,48 @@ export function PlatformSettingsPanel({
               </button>
             </div>
 
+            {platform.id === "instagram" && platform.setup?.webhookUrl ? (
+              <div className="space-y-1.5 rounded border border-border bg-card p-2">
+                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <span className="shrink-0 font-medium text-foreground">
+                    Webhook callback:
+                  </span>
+                  <code className="break-all">{platform.setup.webhookUrl}</code>
+                  <button
+                    type="button"
+                    aria-label="Copy Instagram webhook callback URL"
+                    onClick={() =>
+                      copyRedirectUri(platform.setup?.webhookUrl ?? "")
+                    }
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                  >
+                    <Copy className="size-3" />
+                  </button>
+                </div>
+                <p className="text-[10px] leading-4 text-muted-foreground">
+                  In the Meta dashboard add this as the Webhook callback URL and
+                  use the value of{" "}
+                  <code className="font-mono">INSTAGRAM_WEBHOOK_VERIFY_TOKEN</code>{" "}
+                  as the verify token — meta calls this route to verify that
+                  token before it will save the URL.
+                  {!platform.setup.webhookVerifyTokenConfigured &&
+                    " The token is not set on this deployment yet, so Meta's verification will answer 503."}
+                </p>
+                <Badge
+                  variant={
+                    platform.setup.webhookVerifyTokenConfigured
+                      ? "secondary"
+                      : "outline"
+                  }
+                  className="text-[10px]"
+                >
+                  {platform.setup.webhookVerifyTokenConfigured
+                    ? "verify token set"
+                    : "verify token missing"}
+                </Badge>
+              </div>
+            ) : null}
+
             {setupOpen[platform.id] ? (
               <div className="space-y-2 border-t border-border pt-2">
                 <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-5 text-muted-foreground">
@@ -482,6 +634,14 @@ export function PlatformSettingsPanel({
                     <li key={step}>{step}</li>
                   ))}
                 </ol>
+                {platform.id === "instagram" && (
+                  <p className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[10px] leading-4 text-amber-700 dark:text-amber-300">
+                    The Instagram App ID is 15–16 digits (for example{" "}
+                    <code className="font-mono">17841400000000000</code>).{" "}
+                    <code className="font-mono">123456789012345</code> is Meta&apos;s
+                    documentation sample and always fails at Instagram.
+                  </p>
+                )}
                 <a
                   href={APP_SETUP[platform.id].consoleUrl}
                   target="_blank"

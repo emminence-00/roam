@@ -1,0 +1,2 @@
+IG
+https://www.facebook.com/dialog/oauth?client_id=1137470855801129&config_id=1853743225668170&display=popup&override_default_response_type=true&redirect_uri=https%3A%2F%2Froam-pink.vercel.app%2F&response_type=code&state=%3CSTATE%3E&prompt=login

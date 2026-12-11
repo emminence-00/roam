@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import ffmpegStaticPath from "ffmpeg-static";
 import sharp from "sharp";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type { Asset, AssetKind } from "@/lib/types";
@@ -13,6 +14,18 @@ import type { Asset, AssetKind } from "@/lib/types";
 const DATA_DIR = process.env.ROAM_DATA_DIR ?? join(process.cwd(), "data");
 export const LOCAL_UPLOAD_DIR = join(DATA_DIR, "uploads");
 const BUCKET = process.env.SUPABASE_STORAGE_BUCKET ?? "roam-assets";
+const bundledFfmpegPath =
+  ffmpegStaticPath && existsSync(ffmpegStaticPath)
+    ? ffmpegStaticPath
+    : join(
+        process.cwd(),
+        "node_modules",
+        "ffmpeg-static",
+        process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"
+      );
+const FFMPEG_PATH =
+  process.env.FFMPEG_PATH ||
+  (existsSync(bundledFfmpegPath) ? bundledFfmpegPath : "ffmpeg");
 
 /* ------------------------------------------------------ Cloudflare R2 (S3) */
 
@@ -63,11 +76,30 @@ function getR2Client(): S3Client | null {
 
 /** Base URL the browser can use to reach this app (for proxied asset URLs). */
 function appBaseUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_APP_URL ??
-    process.env.APP_URL ??
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
-  return raw.trim().replace(/\/+$/, "");
+  const candidates = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_URL,
+    // Same reasoning as the OAuth base URL: the per-deployment VERCEL_URL may
+    // be protected, so prefer the project's production domain. Media platforms
+    // must be able to download an asset from whatever URL we hand them.
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+  ]
+    .map((value) => (value ?? "").trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+  const publicUrl = candidates.find((url) => {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return !["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(host);
+    } catch {
+      return false;
+    }
+  });
+
+  return publicUrl ?? candidates[0] ?? "";
 }
 
 /**
@@ -181,6 +213,54 @@ export async function extractVideoFrame(
     return stdout.length > 0 ? Buffer.from(stdout) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Extracts up to 3 keyframes across a video and tiles them side-by-side into
+ * a single contact sheet so the vision model can understand the full video.
+ */
+export async function extractVideoContactSheet(
+  filePath: string,
+  duration?: number | null
+): Promise<Buffer | null> {
+  const total = duration && duration > 1 ? duration : 6;
+  const timestamps = [
+    Math.min(0.5, total * 0.1),
+    total * 0.45,
+    Math.max(0.5, total * 0.8),
+  ];
+
+  const rawFrames = (
+    await Promise.all(timestamps.map((t) => extractVideoFrame(filePath, t)))
+  ).filter((b): b is Buffer => b !== null && b.length > 0);
+
+  if (rawFrames.length === 0) return null;
+  if (rawFrames.length === 1) return rawFrames[0];
+
+  try {
+    const tileW = 480;
+    const tileH = 480;
+    const resized = await Promise.all(
+      rawFrames.map((buf) =>
+        sharp(buf).resize(tileW, tileH, { fit: "cover" }).png().toBuffer()
+      )
+    );
+    return await sharp({
+      create: {
+        width: tileW * resized.length,
+        height: tileH,
+        channels: 3,
+        background: { r: 12, g: 12, b: 14 },
+      },
+    })
+      .composite(
+        resized.map((input, idx) => ({ input, left: idx * tileW, top: 0 }))
+      )
+      .png()
+      .toBuffer();
+  } catch {
+    return rawFrames[0];
   }
 }
 
@@ -353,7 +433,8 @@ async function runBinary(
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const run = promisify(execFile);
-  const { stdout, stderr } = await run(command, args, {
+  const executable = command === "ffmpeg" ? FFMPEG_PATH : command;
+  const { stdout, stderr } = await run(executable, args, {
     encoding: "buffer",
     maxBuffer: 32 * 1024 * 1024,
   });

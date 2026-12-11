@@ -3,13 +3,53 @@ export type MetricWindow = "24h" | "72h" | "7d";
 /** `platform` = pulled directly from Instagram/TikTok/YouTube by Roam's own backend. */
 export type MetricSource = "platform" | "upload_post" | "manual" | "mocked";
 
+/**
+ * Persistent account context ("Brand Brain").
+ *
+ * Adapted from OpenAdKit's Brand Brain and Easel's account persona: the agent
+ * keeps the account's positioning, pillars, voice and guardrails so every
+ * campaign sounds like the same person instead of a generic ad generator.
+ */
 export interface BrandProfile {
   name?: string;
+  /** One-line positioning: what the account stands for and who it is for. */
+  positioning?: string;
   audience?: string;
   voice?: string;
+  website?: string | null;
   offer_url?: string;
+  /** Recurring content themes the account should rotate through. */
+  content_pillars?: string[];
+  /** Preferred hashtags, without the leading #. */
+  hashtags?: string[];
+  /** Words/phrases the brand never uses. */
+  banned_words?: string[];
+  /** Default call to action ("Save this for your next trip"). */
+  primary_cta?: string;
+  visual_style?: AdStyle;
   platforms?: SocialPlatform[];
   [key: string]: unknown;
+}
+
+/**
+ * Deterministic pre-publish rubric (OpenAdKit-style Creative Score).
+ *
+ * Generated from the actual copy so the number is explainable and repeatable,
+ * never a model's self-reported grade. Each dimension is 1-10.
+ */
+export interface PreflightReport {
+  total: number;
+  grade: "A" | "B" | "C" | "D";
+  dimensions: {
+    hook_strength: number;
+    specificity: number;
+    urgency: number;
+    brand_fit: number;
+    conversion: number;
+  };
+  /** Named, actionable fixes for the weakest dimensions. */
+  fixes: string[];
+  scored_at: string;
 }
 
 /** LLM providers Roam can talk to. */
@@ -35,6 +75,12 @@ export interface ModelConfig {
 
 /** Publishing targets Roam can post to. */
 export type SocialPlatform = "instagram" | "tiktok" | "youtube";
+
+/** Named ad visual styles adapted from Easel's card-design system. */
+export type AdStyle = "editorial" | "swiss" | "noir" | "bold";
+
+/** Persuasion frameworks used to test distinct creative hypotheses. */
+export type CopyFramework = "PAS" | "AIDA" | "BAB" | "FAB" | "SLAY";
 
 export type TikTokPrivacyLevel =
   | "PUBLIC_TO_EVERYONE"
@@ -130,6 +176,35 @@ export interface CreativePayload {
   thumbnail_text?: string;
   image_prompt?: string;
   why_it_works?: string;
+  /** Copywriting framework used (PAS, AIDA, BAB, FAB, SLAY). */
+  framework?: CopyFramework | string;
+  /** Hook pattern used (pattern-break, pain-agitate, specific-outcome, curiosity-gap, etc.). */
+  hook_formula?: string;
+  /** Visual design style locked for the batch or picked for this creative. */
+  visual_style?: AdStyle;
+  rendered_style?: AdStyle;
+  rendered_format?: string;
+  rendered_url?: string;
+  rendered_asset_id?: string;
+  /** Generated 9:16 or 16:9 MP4 video reel (Ken Burns + word-burst captions). */
+  rendered_video_id?: string;
+  rendered_video_url?: string;
+  rendered_video_format?: string;
+  rendered_video_duration?: number;
+  /** Delayed-reveal reel beats (inspired by reels-af). */
+  tease?: string;
+  reveal?: string;
+  payoff?: string;
+  accent_callout?: string;
+  angle_score?: {
+    novelty: number;
+    specificity: number;
+    hookability: number;
+    composite: number;
+  };
+  preflight_warnings?: string[];
+  /** Deterministic pre-publish rubric (recomputed whenever copy changes). */
+  preflight?: PreflightReport;
   /** What the vision model saw in the uploaded media. */
   vision_notes?: string;
   [key: string]: unknown;
@@ -265,4 +340,35 @@ export interface MetricData {
   hold_rate: number;
   utm_clicks: number;
   manual_sales: number;
+}
+
+/** Organic content format for a planned slot. */
+export type ContentFormat = "reel" | "carousel" | "single" | "story";
+
+/**
+ * One planned organic post (Easel-style content calendar).
+ *
+ * A plan is a draft cadence: it does not create creatives by itself. The user
+ * (or an external agent) turns a slot into a real pipeline run.
+ */
+export interface ContentPlanSlot {
+  id: string;
+  day: string;
+  time: string;
+  scheduled_for: string;
+  platform: SocialPlatform;
+  format: ContentFormat;
+  pillar: string;
+  hook: string;
+  angle: string;
+  cta: string;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  why_now: string;
+}
+
+export interface ContentPlan {
+  generated_at: string;
+  days: number;
+  slots: ContentPlanSlot[];
 }

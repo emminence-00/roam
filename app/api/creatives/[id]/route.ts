@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
-import { deleteCreative, getCreative, updateCreative } from "@/lib/db";
+import {
+  deleteCreative,
+  getCampaign,
+  getCreative,
+  getSettings,
+  updateCreative,
+} from "@/lib/db";
+import { scoreCreative } from "@/lib/creative/preflight";
 import type { CreativeStatus, SocialPlatform } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +51,25 @@ export async function PATCH(
       patch.platform = body.platform;
     }
     if (body.payload && typeof body.payload === "object") {
-      patch.payload = { ...creative.payload, ...(body.payload as Record<string, unknown>) };
+      const merged = {
+        ...creative.payload,
+        ...(body.payload as Record<string, unknown>),
+      };
+      // Keep the preflight score honest after inline edits: it must reflect the
+      // copy that will actually publish, not the earlier generation.
+      const [campaign, settings] = await Promise.all([
+        getCampaign(creative.campaign_id),
+        getSettings(),
+      ]);
+      patch.payload = {
+        ...merged,
+        preflight: scoreCreative({
+          platform: (patch.platform as SocialPlatform | undefined) ?? creative.platform,
+          payload: merged,
+          campaign,
+          brand: settings.brand_profile,
+        }),
+      };
     }
     if (body.asset_id === null || typeof body.asset_id === "string") {
       patch.asset_id = body.asset_id;

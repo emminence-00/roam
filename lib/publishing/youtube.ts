@@ -1,7 +1,8 @@
 import type { YouTubePrivacyStatus } from "@/lib/types";
 import type { DecryptedConnection } from "./connections";
-import { resolvePlatformCredentials } from "./config";
+import { resolvePlatformCredentials, type PlatformCredentials } from "./config";
 import { jsonFetch, readMediaBytes, urlencoded, withQuery } from "./http";
+import { sanitizeYouTubeTitle, truncateUtf8Bytes } from "./validator";
 
 const OAUTH_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";
 const OAUTH_TOKEN = "https://oauth2.googleapis.com/token";
@@ -19,11 +20,14 @@ export interface GoogleTokenResponse {
   expiresIn: number | null;
 }
 
-export async function youtubeAuthorizeUrl(state: string): Promise<string> {
-  const credentials = await resolvePlatformCredentials("youtube");
+export async function youtubeAuthorizeUrl(
+  state: string,
+  credentials?: PlatformCredentials
+): Promise<string> {
+  const resolved = credentials ?? (await resolvePlatformCredentials("youtube"));
   const params = new URLSearchParams({
-    client_id: credentials.clientId,
-    redirect_uri: credentials.redirectUri,
+    client_id: resolved.clientId,
+    redirect_uri: resolved.redirectUri,
     response_type: "code",
     scope: YOUTUBE_SCOPES.join(" "),
     access_type: "offline",
@@ -35,9 +39,10 @@ export async function youtubeAuthorizeUrl(state: string): Promise<string> {
 }
 
 export async function exchangeYouTubeCode(
-  code: string
+  code: string,
+  baseUrl?: string
 ): Promise<GoogleTokenResponse> {
-  const credentials = await resolvePlatformCredentials("youtube");
+  const credentials = await resolvePlatformCredentials("youtube", baseUrl);
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;
@@ -108,15 +113,27 @@ export async function fetchYouTubeChannel(accessToken: string): Promise<{
   };
 }
 
+const YOUTUBE_REASON_MESSAGES: Record<string, string> = {
+  invalidTitle: "Video title is invalid or contains unsupported characters (< or >).",
+  invalidDescription: "Video description is invalid or exceeds 5,000 bytes.",
+  uploadLimitExceeded: "Daily YouTube upload limit reached. Try again tomorrow.",
+  quotaExceeded: "YouTube API quota exceeded. Try again after quota reset.",
+  rateLimitExceeded: "YouTube rate limit exceeded. Try again later.",
+  forbidden: "This Google account does not have permission to upload to the YouTube channel.",
+  failedPrecondition: "Account not verified for this action or thumbnail too large.",
+};
+
 function parseError(text: string, status: number, statusText: string): string {
   try {
     const parsed = JSON.parse(text) as {
       error?: { message?: string; errors?: Array<{ reason?: string; message?: string }> };
     };
     const nested = parsed.error?.errors?.[0];
+    const reason = nested?.reason ?? "";
+    const friendly = YOUTUBE_REASON_MESSAGES[reason];
     const message =
-      nested?.message ?? parsed.error?.message ?? text.slice(0, 600);
-    return `YouTube API error (${status}): ${message || statusText}`;
+      friendly ?? nested?.message ?? parsed.error?.message ?? text.slice(0, 600);
+    return `YouTube API error (${status}${reason ? ` ${reason}` : ""}): ${message || statusText}`;
   } catch {
     return `YouTube API error (${status}): ${text.slice(0, 600) || statusText}`;
   }
@@ -151,8 +168,8 @@ export async function publishToYouTube(params: {
 
   const body: Record<string, unknown> = {
     snippet: {
-      title: params.title.slice(0, 100),
-      description: params.description.slice(0, 5000),
+      title: sanitizeYouTubeTitle(params.title),
+      description: truncateUtf8Bytes(params.description, 5000),
       tags: params.tags.slice(0, 20),
       categoryId: params.categoryId || "22",
       defaultLanguage: params.defaultLanguage || "en",

@@ -11,12 +11,25 @@ import {
   getPlatformSetupStatus,
   getProfileSnapshot,
   getTikTokPublishingSettings,
-  isPublishingConfigured,
   startPlatformConnection,
   type AllowedPlatform,
 } from "@/lib/publishing";
 import { encryptSecret } from "@/lib/publishing/crypto";
-import { resolveAppBaseUrl } from "@/lib/publishing/config";
+import { clientIdProblem, resolveAppBaseUrl } from "@/lib/publishing/config";
+
+function requestAppBaseUrl(req: Request): string {
+  const forwardedProto = req.headers.get("x-forwarded-proto");
+  const forwardedHost = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  if (forwardedHost) {
+    const proto = forwardedProto?.split(",")[0]?.trim() || "https";
+    return `${proto}://${forwardedHost.split(",")[0]?.trim()}`;
+  }
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return "";
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -30,12 +43,13 @@ function platformFrom(value: unknown): AllowedPlatform | null {
  * Connection status for every publishing platform, the OAuth app setup state
  * and the settings the user needs (TikTok privacy levels, YouTube visibility).
  */
-export async function GET() {
-  const [setup, configured, appUrl] = await Promise.all([
-    getPlatformSetupStatus(),
-    isPublishingConfigured(),
-    resolveAppBaseUrl(),
+export async function GET(req: Request) {
+  const origin = requestAppBaseUrl(req);
+  const [setup, appUrl] = await Promise.all([
+    getPlatformSetupStatus(origin),
+    resolveAppBaseUrl(origin),
   ]);
+  const configured = setup.some((status) => status.configured);
 
   if (!configured) {
     return NextResponse.json({
@@ -127,11 +141,14 @@ export async function POST(req: Request) {
     }
 
     if (action === "connect") {
+      const origin = requestAppBaseUrl(req);
       const baseUrl =
         body.redirect_url && typeof body.redirect_url === "string"
           ? body.redirect_url
-          : `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/?connected=${platform}`;
-      const link = await startPlatformConnection(platform, baseUrl || undefined);
+          : origin
+            ? `${origin}/?connected=${platform}`
+            : undefined;
+      const link = await startPlatformConnection(platform, baseUrl || undefined, origin);
       return NextResponse.json({
         platform,
         url: link.url,
@@ -155,6 +172,11 @@ export async function POST(req: Request) {
         );
       }
 
+      const problem = clientIdProblem(platform, clientId);
+      if (problem) {
+        return NextResponse.json({ error: problem }, { status: 400 });
+      }
+
       const existing = await getPublishingApp(platform);
       if (!clientSecret && !existing?.client_secret) {
         return NextResponse.json(
@@ -172,7 +194,9 @@ export async function POST(req: Request) {
           : existing!.client_secret,
       });
 
-      const setup = await getPlatformSetupStatus();
+      // Resolve the redirect URI against the origin the browser is on, so the
+      // value returned for the setup guide matches what OAuth will use.
+      const setup = await getPlatformSetupStatus(requestAppBaseUrl(req));
       return NextResponse.json({
         platform,
         saved: true,

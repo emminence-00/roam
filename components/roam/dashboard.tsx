@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
+import { AlertTriangle, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -55,6 +56,79 @@ interface DashboardPayload {
     comments: number;
     shares: number;
   }>;
+  attribution?: {
+    measuredCount: number;
+    topFramework: {
+      key: string;
+      creatives: number;
+      views: number;
+      engagements: number;
+      engagementRate: number;
+    } | null;
+    topStyle: {
+      key: string;
+      creatives: number;
+      views: number;
+      engagements: number;
+      engagementRate: number;
+    } | null;
+    byFramework: Array<{
+      key: string;
+      creatives: number;
+      views: number;
+      engagements: number;
+      engagementRate: number;
+    }>;
+    byStyle: Array<{
+      key: string;
+      creatives: number;
+      views: number;
+      engagements: number;
+      engagementRate: number;
+    }>;
+    nextHypothesis: {
+      evidence: "measured" | "inferred" | "unknown";
+      summary: string;
+    };
+  };
+  account_snapshots?: Array<{
+    platform: string;
+    followers: number | null;
+    impressions: number | null;
+    reach: number | null;
+    profile_views: number | null;
+    captured_at: string;
+  }>;
+  scheduled_posts?: Array<{
+    id: string;
+    creative_id: string;
+    platforms: string[];
+    scheduled_for: string;
+    status: "pending" | "running" | "published" | "failed";
+    last_error: string | null;
+  }>;
+  autonomy?: {
+    kill_switch: boolean;
+    daily_post_cap: number;
+    daily_token_budget: number;
+    cron_configured: boolean;
+  };
+}
+
+function EvidenceBadge({ kind }: { kind: "measured" | "inferred" | "unknown" }) {
+  const styles = {
+    measured: "border-measured/40 bg-measured/10 text-measured",
+    inferred: "border-inferred/40 bg-inferred/10 text-inferred",
+    unknown: "border-unknown/40 bg-unknown/10 text-unknown",
+  } as const;
+  return (
+    <Badge
+      variant="outline"
+      className={`rounded-sm font-mono text-[10px] font-normal ${styles[kind]}`}
+    >
+      {kind}
+    </Badge>
+  );
 }
 
 function Stat({
@@ -81,6 +155,7 @@ export function DashboardPanel() {
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [runningCycle, setRunningCycle] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -96,6 +171,31 @@ export function DashboardPanel() {
       setLoading(false);
     }
   }, []);
+
+  async function runAutonomousCycle() {
+    if (runningCycle) return;
+    setRunningCycle(true);
+    try {
+      const res = await fetch("/api/agent/cycle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error ?? "Autonomous cycle failed");
+      toast.success(
+        payload.variant?.reason ||
+          "Autonomous cycle complete (Publisher, Analyst, Variant Writer)"
+      );
+      await load();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Autonomous cycle failed"
+      );
+    } finally {
+      setRunningCycle(false);
+    }
+  }
 
   useEffect(() => {
     load();
@@ -124,22 +224,41 @@ export function DashboardPanel() {
 
   return (
     <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-4 pb-8">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="font-display text-2xl font-bold">Dashboard</h1>
+          <h1 className="font-display text-2xl font-bold">Results</h1>
           <p className="text-xs text-muted-foreground">
-            Numbers come from published posts and the social provider. Nothing
+            Numbers come from published posts and the platform APIs. Nothing
             here is mocked.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={load}>
-          <RefreshCw className="size-3.5" />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            onClick={runAutonomousCycle}
+            disabled={runningCycle || Boolean(data.autonomy?.kill_switch)}
+            title={
+              data.autonomy?.kill_switch
+                ? "Clear the global kill switch first"
+                : "Run Publisher, Analyst, and Variant Writer now"
+            }
+          >
+            {runningCycle ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="size-3.5" />
+            )}
+            {runningCycle ? "Running cycle" : "Run autonomous cycle"}
+          </Button>
+          <Button variant="outline" size="sm" onClick={load}>
+            <RefreshCw className="size-3.5" />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {data.store.warning && (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+        <div className="flex items-start gap-2 rounded-md border border-unknown/40 bg-unknown/10 p-3 text-xs text-unknown">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           <span>{data.store.warning}</span>
         </div>
@@ -251,9 +370,12 @@ export function DashboardPanel() {
       </section>
 
       <section className="rounded-md border border-border bg-card p-3">
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Top published creatives
-        </h2>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Top published creatives
+          </h2>
+          <EvidenceBadge kind={data.totals.measured_creatives > 0 ? "measured" : "unknown"} />
+        </div>
         {data.top_creatives.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             Nothing published yet. Approve and publish from the agent canvas to
@@ -301,6 +423,129 @@ export function DashboardPanel() {
           </div>
         )}
       </section>
+
+      {data.attribution && (
+        <section className="rounded-md border border-border bg-card p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Attribution & learning loop
+            </h2>
+            <EvidenceBadge kind={data.attribution.nextHypothesis.evidence} />
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">
+            {data.attribution.nextHypothesis.summary}
+          </p>
+
+          {(data.attribution.byFramework.length > 0 ||
+            data.attribution.byStyle.length > 0) && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {data.attribution.byFramework.length > 0 && (
+                <div className="space-y-1.5 rounded border border-border bg-background p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      By copy framework
+                    </span>
+                    <EvidenceBadge kind="measured" />
+                  </div>
+                  {data.attribution.byFramework.map((row) => (
+                    <div
+                      key={row.key}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <span className="font-mono">{row.key}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {row.views} views · {(row.engagementRate * 100).toFixed(1)}% eng
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {data.attribution.byStyle.length > 0 && (
+                <div className="space-y-1.5 rounded border border-border bg-background p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      By visual style
+                    </span>
+                    <EvidenceBadge kind="measured" />
+                  </div>
+                  {data.attribution.byStyle.map((row) => (
+                    <div
+                      key={row.key}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <span className="capitalize">{row.key}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {row.views} views · {(row.engagementRate * 100).toFixed(1)}% eng
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {((data.account_snapshots && data.account_snapshots.length > 0) ||
+        (data.scheduled_posts && data.scheduled_posts.length > 0)) && (
+        <section className="grid gap-3 lg:grid-cols-2">
+          {data.account_snapshots && data.account_snapshots.length > 0 && (
+            <div className="rounded-md border border-border bg-card p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Account snapshots
+                </h2>
+                <EvidenceBadge kind="measured" />
+              </div>
+              <div className="space-y-2 text-xs">
+                {data.account_snapshots.map((snap, idx) => (
+                  <div
+                    key={`${snap.platform}-${idx}`}
+                    className="flex items-center justify-between rounded border border-border bg-background px-2.5 py-1.5"
+                  >
+                    <span className="font-medium capitalize">
+                      {snap.platform}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {snap.followers ?? 0} followers · {snap.reach ?? 0} reach
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {data.scheduled_posts && data.scheduled_posts.length > 0 && (
+            <div className="rounded-md border border-border bg-card p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Scheduled queue
+                </h2>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  every 10m
+                </Badge>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                {data.scheduled_posts.slice(0, 5).map((job) => (
+                  <div
+                    key={job.id}
+                    className="flex items-center justify-between gap-2 rounded border border-border bg-background px-2.5 py-1.5"
+                  >
+                    <span className="truncate font-mono text-[11px]">
+                      {job.platforms.join(", ")} ·{" "}
+                      {new Date(job.scheduled_for).toLocaleString()}
+                    </span>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {job.status}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

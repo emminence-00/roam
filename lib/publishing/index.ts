@@ -44,6 +44,10 @@ import {
   publishToYouTube,
   youtubeAuthorizeUrl,
 } from "./youtube";
+import {
+  instagramWebhookUrl,
+  isWebhookVerifyTokenConfigured,
+} from "./webhook";
 
 export const ALLOWED_PLATFORMS = ["instagram", "tiktok", "youtube"] as const;
 export type AllowedPlatform = (typeof ALLOWED_PLATFORMS)[number];
@@ -136,6 +140,12 @@ export interface PlatformSetup {
   /** Shown read-only in the UI so the user can recognise the app. */
   clientId: string;
   hasSecret: boolean;
+  /** Why the stored client id cannot be used (placeholder, wrong format...). */
+  problem: string | null;
+  /** Webhook callback Meta verifies (Instagram only; null elsewhere). */
+  webhookUrl: string | null;
+  /** True when INSTAGRAM_WEBHOOK_VERIFY_TOKEN is set on the server. */
+  webhookVerifyTokenConfigured: boolean;
 }
 
 const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
@@ -144,10 +154,13 @@ const REQUIRED_ENV: Record<AllowedPlatform, string[]> = {
   youtube: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
 };
 
-export async function getPlatformSetupStatus(): Promise<PlatformSetup[]> {
+export async function getPlatformSetupStatus(
+  baseUrl?: string
+): Promise<PlatformSetup[]> {
+  const appBaseUrl = await resolveAppBaseUrl(baseUrl);
   return Promise.all(
     ALLOWED_PLATFORMS.map(async (platform) => {
-      const credentials = await resolvePlatformCredentials(platform);
+      const credentials = await resolvePlatformCredentials(platform, baseUrl);
       return {
         platform,
         configured: credentials.configured,
@@ -157,6 +170,10 @@ export async function getPlatformSetupStatus(): Promise<PlatformSetup[]> {
         source: credentials.source,
         clientId: credentials.clientId,
         hasSecret: credentials.hasSecret,
+        problem: credentials.problem,
+        webhookUrl:
+          platform === "instagram" ? instagramWebhookUrl(appBaseUrl) : null,
+        webhookVerifyTokenConfigured: isWebhookVerifyTokenConfigured(),
       };
     })
   );
@@ -229,12 +246,13 @@ export interface ConnectionLink {
 
 async function safeRedirect(
   value: string | undefined,
-  platform: AllowedPlatform
+  platform: AllowedPlatform,
+  appBaseUrl?: string
 ): Promise<string> {
-  const base = await resolveAppBaseUrl();
-  const fallback = `${base}/?connected=${platform}`;
+  const base = await resolveAppBaseUrl(appBaseUrl);
+  const fallback = base ? `${base}/?connected=${platform}` : `/?connected=${platform}`;
   if (!value) return fallback;
-  if (value.startsWith("/")) return `${base}${value}`;
+  if (value.startsWith("/")) return base ? `${base}${value}` : value;
   try {
     if (base && new URL(value).origin === new URL(base).origin) return value;
   } catch {
@@ -246,30 +264,38 @@ async function safeRedirect(
 /** Builds the provider's OAuth consent URL. Roam stores the tokens itself. */
 export async function startPlatformConnection(
   platform: AllowedPlatform,
-  redirectUrl?: string
+  redirectUrl?: string,
+  appBaseUrl?: string
 ): Promise<ConnectionLink> {
-  const credentials = await resolvePlatformCredentials(platform);
+  const credentials = await resolvePlatformCredentials(platform, appBaseUrl);
   if (!credentials.configured) {
-    throw new Error(
-      `${PLATFORM_META[platform].label} is not configured yet. Add its ${credentials.missing.join(
-        " and "
-      )} in Settings → Platforms.`
-    );
+    const label = PLATFORM_META[platform].label;
+    if (credentials.problem) {
+      throw new Error(
+        `${label} cannot connect yet. ${credentials.problem} Open App setup in Settings → Platforms to replace it.`
+      );
+    }
+    const missing = credentials.missing.filter((m) => m !== "Public app URL");
+    const hint =
+      missing.length > 0
+        ? `Add its ${missing.join(" and ")} in Settings → Platforms.`
+        : "Finish the app setup in Settings → Platforms.";
+    throw new Error(`${label} is not ready to connect. ${hint}`);
   }
 
   const state = signState({
     platform,
-    redirect: await safeRedirect(redirectUrl, platform),
+    redirect: await safeRedirect(redirectUrl, platform, appBaseUrl),
     nonce: crypto.randomUUID(),
     exp: Date.now() + 15 * 60 * 1000,
   });
 
   const url =
     platform === "instagram"
-      ? await instagramAuthorizeUrl(state)
+      ? await instagramAuthorizeUrl(state, credentials)
       : platform === "tiktok"
-        ? await tiktokAuthorizeUrl(state)
-        : await youtubeAuthorizeUrl(state);
+        ? await tiktokAuthorizeUrl(state, credentials)
+        : await youtubeAuthorizeUrl(state, credentials);
 
   return { url, expiresIn: 900, isConnectPage: false };
 }
@@ -288,15 +314,20 @@ export interface CompletedConnection {
 export async function completePlatformConnection(
   platform: AllowedPlatform,
   state: string,
-  code: string
+  code: string,
+  appBaseUrl?: string
 ): Promise<CompletedConnection> {
   const payload = verifyState(state);
   if (!payload || payload.platform !== platform) {
     throw new Error("The connection request expired or was tampered with. Try again.");
   }
 
+  // Resolve once and reuse for the token exchange, which must present the same
+  // redirect_uri the provider just called back to.
+  const baseUrl = await resolveAppBaseUrl(appBaseUrl);
+
   if (platform === "instagram") {
-    const tokens = await exchangeInstagramCode(code);
+    const tokens = await exchangeInstagramCode(code, baseUrl);
     const profile = await fetchInstagramProfile(tokens.accessToken);
     await storeConnection({
       platform,
@@ -320,7 +351,7 @@ export async function completePlatformConnection(
   }
 
   if (platform === "tiktok") {
-    const tokens = await exchangeTikTokCode(code);
+    const tokens = await exchangeTikTokCode(code, baseUrl);
     const profile = await fetchTikTokProfile(tokens.accessToken);
     await storeConnection({
       platform,
@@ -342,7 +373,7 @@ export async function completePlatformConnection(
     };
   }
 
-  const tokens = await exchangeYouTubeCode(code);
+  const tokens = await exchangeYouTubeCode(code, baseUrl);
   const channel = await fetchYouTubeChannel(tokens.accessToken);
   await storeConnection({
     platform,

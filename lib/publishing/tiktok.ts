@@ -1,6 +1,6 @@
 import type { TikTokPrivacyLevel } from "@/lib/types";
 import type { DecryptedConnection } from "./connections";
-import { resolvePlatformCredentials } from "./config";
+import { resolvePlatformCredentials, type PlatformCredentials } from "./config";
 import { jsonFetch, readMediaBytes, urlencoded, withQuery } from "./http";
 import { publishableMediaUrl } from "./media";
 
@@ -26,11 +26,14 @@ export interface TikTokTokenResponse {
   refreshExpiresIn: number | null;
 }
 
-export async function tiktokAuthorizeUrl(state: string): Promise<string> {
-  const credentials = await resolvePlatformCredentials("tiktok");
+export async function tiktokAuthorizeUrl(
+  state: string,
+  credentials?: PlatformCredentials
+): Promise<string> {
+  const resolved = credentials ?? (await resolvePlatformCredentials("tiktok"));
   const params = new URLSearchParams({
-    client_key: credentials.clientId,
-    redirect_uri: credentials.redirectUri,
+    client_key: resolved.clientId,
+    redirect_uri: resolved.redirectUri,
     response_type: "code",
     scope: TIKTOK_SCOPES.join(","),
     state,
@@ -39,9 +42,10 @@ export async function tiktokAuthorizeUrl(state: string): Promise<string> {
 }
 
 export async function exchangeTikTokCode(
-  code: string
+  code: string,
+  baseUrl?: string
 ): Promise<TikTokTokenResponse> {
-  const credentials = await resolvePlatformCredentials("tiktok");
+  const credentials = await resolvePlatformCredentials("tiktok", baseUrl);
   const data = await jsonFetch<{
     access_token?: string;
     refresh_token?: string;
@@ -80,11 +84,41 @@ export async function exchangeTikTokCode(
   };
 }
 
+const TIKTOK_ERROR_MESSAGES: Record<string, string> = {
+  scope_not_authorized:
+    "Missing required TikTok permissions. Reconnect your TikTok account with all scopes.",
+  scope_permission_missed:
+    "Additional TikTok permissions are required. Reconnect your TikTok account.",
+  rate_limit_exceeded: "TikTok rate limit exceeded. Try again in a few minutes.",
+  invalid_file_upload: "Video file does not meet TikTok specifications.",
+  invalid_param: "TikTok rejected the post parameters.",
+  reached_active_user_cap: "TikTok daily active user quota reached.",
+  spam_risk_too_many_posts: "Daily TikTok posting limit reached. Try again tomorrow.",
+  spam_risk_too_many_pending_share: "Daily TikTok upload limit reached. Try again tomorrow.",
+  spam_risk_user_banned_from_posting: "This TikTok account is restricted from posting.",
+  unaudited_client_can_only_post_to_private_accounts:
+    "Your TikTok app is not audited for public posts yet — set TikTok privacy to Only me (SELF_ONLY) in Settings → Platforms.",
+  url_ownership_unverified:
+    "TikTok rejected the photo URL because the domain is not verified in your TikTok Developer Console.",
+  privacy_level_option_mismatch:
+    "Selected TikTok privacy level is not available on this account.",
+  file_format_check_failed: "Unsupported media format for TikTok.",
+  duration_check_failed: "Video duration is outside TikTok's allowed limits.",
+  frame_rate_check_failed: "Video frame rate is not supported by TikTok.",
+  picture_size_check_failed: "Image dimensions exceed TikTok's 1080px limit.",
+  video_pull_failed: "TikTok could not download the video from the media URL.",
+  photo_pull_failed: "TikTok could not download the photo from the media URL.",
+  spam_risk_text: "TikTok flagged the caption text as spam.",
+};
+
 function assertTikTokOk(data: { error?: { code?: string; message?: string } }) {
   const code = data.error?.code;
   if (code && code !== "ok") {
+    const friendly = TIKTOK_ERROR_MESSAGES[code];
     throw new Error(
-      `TikTok API error (${code}): ${data.error?.message ?? "unknown error"}`
+      friendly
+        ? `TikTok (${code}): ${friendly}`
+        : `TikTok API error (${code}): ${data.error?.message ?? "unknown error"}`
     );
   }
 }
@@ -258,8 +292,12 @@ async function waitForTikTokPublish(
       return data.data;
     }
     if (status === "FAILED") {
+      const reason = data.data?.fail_reason ?? "unknown reason";
+      const friendly = TIKTOK_ERROR_MESSAGES[reason];
       throw new Error(
-        `TikTok could not publish the post: ${data.data?.fail_reason ?? "unknown reason"}`
+        friendly
+          ? `TikTok could not publish the post (${reason}): ${friendly}`
+          : `TikTok could not publish the post: ${reason}`
       );
     }
     await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -354,10 +392,15 @@ export async function publishToTikTok(params: {
       connection.accessToken,
       publishId
     );
+    const resolvedId = postIdFromStatus(status);
     return {
-      postId: postIdFromStatus(status),
-      url: null,
-      status: (status ?? {}) as Record<string, unknown>,
+      // Keep publishId as fallback so analytics can resolve the public video id once moderation finishes.
+      postId: resolvedId ?? publishId,
+      url:
+        resolvedId && connection.handle
+          ? `https://www.tiktok.com/@${connection.handle}/video/${resolvedId}`
+          : null,
+      status: { ...(status ?? {}), publish_id: publishId },
     };
   }
 
@@ -432,15 +475,47 @@ export async function publishToTikTok(params: {
   const postId = postIdFromStatus(status);
 
   return {
-    postId,
+    // Preserve publishId when TikTok moderation has not assigned publicaly_available_post_id yet.
+    postId: postId ?? publishId,
     url:
       postId && connection.handle
         ? `https://www.tiktok.com/@${connection.handle}/video/${postId}`
         : connection.handle
           ? `https://www.tiktok.com/@${connection.handle}`
           : null,
-    status: (status ?? {}) as Record<string, unknown>,
+    status: { ...(status ?? {}), publish_id: publishId },
   };
+}
+
+async function resolvePublicTikTokVideoId(
+  accessToken: string,
+  postOrPublishId: string
+): Promise<string> {
+  if (/^\d+$/.test(postOrPublishId)) {
+    return postOrPublishId;
+  }
+
+  const status = await jsonFetch<TikTokStatusResponse>(
+    `${API}/post/publish/status/fetch/`,
+    {
+      label: "TikTok",
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({ publish_id: postOrPublishId }),
+    }
+  );
+  assertTikTokOk(status);
+
+  const resolved = postIdFromStatus(status.data);
+  if (!resolved || !/^\d+$/.test(resolved)) {
+    throw new Error(
+      "TikTok has not assigned a public video ID for this publish yet. Moderation can take a few minutes after posting."
+    );
+  }
+  return resolved;
 }
 
 export async function getTikTokPostMetrics(params: {
@@ -451,6 +526,11 @@ export async function getTikTokPostMetrics(params: {
   url: string | null;
   raw: Record<string, unknown>;
 }> {
+  const videoId = await resolvePublicTikTokVideoId(
+    params.connection.accessToken,
+    params.postId
+  );
+
   const data = await jsonFetch<{
     data?: {
       videos?: Array<{
@@ -475,7 +555,7 @@ export async function getTikTokPostMetrics(params: {
         Authorization: `Bearer ${params.connection.accessToken}`,
         "Content-Type": "application/json; charset=UTF-8",
       },
-      body: JSON.stringify({ filters: { video_ids: [params.postId] } }),
+      body: JSON.stringify({ filters: { video_ids: [videoId] } }),
     }
   );
   assertTikTokOk(data);

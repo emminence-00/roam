@@ -3,10 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "npm run remotion:bundle",
     "dev": "next dev --turbopack",
+    "prebuild": "npm run remotion:bundle",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "remotion:bundle": "node scripts/bundle-remotion.mjs",
+    "remotion:browser": "node scripts/ensure-remotion-browser.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
@@ -18,21 +22,26 @@
     "@radix-ui/react-switch": "^1.1.3",
     "@radix-ui/react-tabs": "^1.1.3",
     "@radix-ui/react-tooltip": "^1.1.8",
+    "@remotion/renderer": "4.0.549",
+    "@remotion/transitions": "4.0.549",
     "@supabase/supabase-js": "^2.49.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "ffmpeg-static": "^5.3.0",
     "inngest": "^3.32.2",
     "lucide-react": "^0.475.0",
     "next": "^15.2.4",
     "next-themes": "^0.4.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "remotion": "4.0.549",
     "sharp": "^0.35.6",
     "sonner": "^2.0.1",
     "tailwind-merge": "^3.0.2",
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@remotion/bundler": "4.0.549",
     "@tailwindcss/postcss": "^4.0.14",
     "@types/node": "^22.13.10",
     "@types/react": "^19.0.10",
@@ -42,5 +51,9 @@
     "tailwindcss": "^4.0.14",
     "tw-animate-css": "^1.2.4",
     "typescript": "^5.8.2"
+  },
+  "allowScripts": {
+    "ffmpeg-static@5.3.0": true,
+    "esbuild@0.28.1": true
   }
 }

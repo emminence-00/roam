@@ -107,6 +107,8 @@ NVIDIA_API_KEY=nvapi-...
 ROAM_TOKEN_SECRET=long-random-string
 INSTAGRAM_APP_ID=...
 INSTAGRAM_APP_SECRET=...
+# Verify token for Meta's webhook callback check (Settings -> Platforms shows the URL)
+INSTAGRAM_WEBHOOK_VERIFY_TOKEN=...
 TIKTOK_CLIENT_KEY=...
 TIKTOK_CLIENT_SECRET=...
 GOOGLE_CLIENT_ID=...
@@ -143,8 +145,10 @@ TikTok and YouTube OAuth apps, or read
 2. **Initialize Supabase**: Run `supabase/schema.sql` in the Supabase SQL
     Editor. Migrations (`supabase/migrations/`) must be run in order, starting
     with `20261208000100_add_model_config.sql`.
-3. **Start the app**: `npm run dev`
-4. **Start Inngest Dev Server**: `npx inngest-cli@latest dev -u http://localhost:3000/api/inngest`
+3. **Prepare Remotion's browser** (once): `npm run remotion:browser`
+4. **Start the app**: `npm run dev` (the Remotion composition bundle is built
+    automatically before the dev server starts).
+5. **Start Inngest Dev Server**: `npx inngest-cli@latest dev -u http://localhost:3000/api/inngest`
 
 Open [http://localhost:3000](http://localhost:3000), drop a product photo and
 press **Run agent**.
@@ -160,7 +164,8 @@ press **Run agent**.
     the vision model actually read in your media.
 *   Every ad appears as a card with its rendered image, the hook, the caption
     and the hashtags. Edit the hook or caption inline, re-render in 9:16 or
-    1:1, or download the PNG.
+    1:1, download the PNG, or create a scripted, animated 9:16 reel and
+    download the MP4.
 *   **Approve & publish all** publishes the whole batch in one click.
 *   Keep typing to refine the same product, or press **New product** to start
     over with something else.

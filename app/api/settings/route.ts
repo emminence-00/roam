@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSettings, listRuns, setRunStatus, updateSettings } from "@/lib/db";
+import { sanitizeBrandProfile } from "@/lib/creative/brand";
 import { invalidateModelConfigCache } from "@/lib/llm";
 import type {
   LlmProviderId,
@@ -121,7 +122,7 @@ export async function PATCH(req: Request) {
       patch.kill_switch = body.kill_switch;
     }
     if (body.brand_profile && typeof body.brand_profile === "object") {
-      patch.brand_profile = body.brand_profile;
+      patch.brand_profile = sanitizeBrandProfile(body.brand_profile);
     }
     if ("model_config" in body) {
       const modelConfig = sanitizeModelConfig(body.model_config);
