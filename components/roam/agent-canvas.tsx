@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
   Calendar,
@@ -637,6 +639,10 @@ export function AgentCanvas({
         blocks: userBlocks,
       },
     ]);
+    const submittedIds = new Set(assets.map((item) => item.id));
+    setAttachments((current) =>
+      current.filter((item) => !submittedIds.has(item.id))
+    );
 
     if (asset) {
       lastAssetIdRef.current = asset.id;
@@ -644,8 +650,6 @@ export function AgentCanvas({
 
     const runId = ++runRef.current;
 
-    let pipelineSucceeded = false;
-    let pipelineReportedError = false;
     try {
       const targetCampaignId = asset
         ? null
@@ -691,7 +695,6 @@ export function AgentCanvas({
           if (!payload) continue;
           try {
             const event = JSON.parse(payload) as CanvasEvent;
-            if (event.type === "error") pipelineReportedError = true;
             if (event.type === "campaign" && event.campaign) {
               // Mark it as ours before notifying the shell, so the campaign
               // load effect knows not to rebuild a live thread.
@@ -705,7 +708,6 @@ export function AgentCanvas({
           }
         }
       }
-      pipelineSucceeded = !pipelineReportedError;
     } catch (err) {
       if (runId === runRef.current) {
         toast.error(err instanceof Error ? err.message : "Pipeline failed");
@@ -715,10 +717,6 @@ export function AgentCanvas({
       plannedCampaignRef.current = undefined;
       if (runId === runRef.current) {
         setRunning(false);
-        if (pipelineSucceeded) {
-          const submittedIds = new Set(validAssets.map((item) => item.id));
-          setAttachments((current) => current.filter((item) => !submittedIds.has(item.id)));
-        }
       }
     }
   }
@@ -1507,6 +1505,7 @@ function CanvasBubble({
           <CanvasBlockView
             key={index}
             block={block}
+            isUser={isUser}
             busyCreative={busyCreative}
             imagePreviewUrl={
               block.kind === "attachment"
@@ -1528,6 +1527,7 @@ function CanvasBubble({
 
 function CanvasBlockView({
   block,
+  isUser,
   busyCreative,
   imagePreviewUrl,
   patchCreative,
@@ -1538,6 +1538,7 @@ function CanvasBlockView({
   onAnswerQuestions,
 }: {
   block: CanvasBlock;
+  isUser: boolean;
   busyCreative: string | null;
   imagePreviewUrl?: string;
   patchCreative: (id: string, patch: Record<string, unknown>) => Promise<void>;
@@ -1555,7 +1556,77 @@ function CanvasBlockView({
     case "text":
       return (
         <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-foreground">
-          <p className="whitespace-pre-wrap leading-relaxed">{block.text}</p>
+          {isUser ? (
+            <p className="whitespace-pre-wrap leading-relaxed">{block.text}</p>
+          ) : (
+            <div className="space-y-3 leading-relaxed">
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  p: ({ children }) => <p>{children}</p>,
+                  h1: ({ children }) => (
+                    <h1 className="text-xl font-semibold tracking-tight">{children}</h1>
+                  ),
+                  h2: ({ children }) => (
+                    <h2 className="text-lg font-semibold tracking-tight">{children}</h2>
+                  ),
+                  h3: ({ children }) => (
+                    <h3 className="text-base font-semibold">{children}</h3>
+                  ),
+                  ul: ({ children }) => (
+                    <ul className="list-disc space-y-1 pl-5">{children}</ul>
+                  ),
+                  ol: ({ children }) => (
+                    <ol className="list-decimal space-y-1 pl-5">{children}</ol>
+                  ),
+                  li: ({ children }) => <li className="pl-1">{children}</li>,
+                  a: ({ href, children }) => (
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline underline-offset-4 hover:opacity-80"
+                    >
+                      {children}
+                    </a>
+                  ),
+                  blockquote: ({ children }) => (
+                    <blockquote className="border-l-2 border-primary/50 pl-3 text-muted-foreground">
+                      {children}
+                    </blockquote>
+                  ),
+                  pre: ({ children }) => (
+                    <pre className="overflow-x-auto rounded-md border border-border bg-muted/60 p-3 text-xs leading-5">
+                      {children}
+                    </pre>
+                  ),
+                  code: ({ children }) => (
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.9em]">
+                      {children}
+                    </code>
+                  ),
+                  table: ({ children }) => (
+                    <table className="w-full border-collapse text-left text-xs">
+                      {children}
+                    </table>
+                  ),
+                  th: ({ children }) => (
+                    <th className="border-b border-border px-2 py-1.5 font-semibold">
+                      {children}
+                    </th>
+                  ),
+                  td: ({ children }) => (
+                    <td className="border-b border-border/70 px-2 py-1.5">
+                      {children}
+                    </td>
+                  ),
+                  hr: () => <hr className="border-border" />,
+                }}
+              >
+                {block.text}
+              </ReactMarkdown>
+            </div>
+          )}
         </div>
       );
 
