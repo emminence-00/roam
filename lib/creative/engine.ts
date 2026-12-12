@@ -676,6 +676,7 @@ export async function generateCreatives(
       : asset
         ? `No visual analysis available for this ${asset.kind}; write for a generic product shot.`
         : "No media uploaded; write for a generic product shot.",
+    "Benefit-first reel copy: use the supplied product, audience, campaign notes, and visible evidence to explain a concrete customer benefit in the reveal or payoff and in at least one on-screen text line. Make the benefit clear without relying on the viewer to infer it. Never invent product features, results, or guarantees.",
     `Campaign Style Lock: "${styleLock}" (keep visual tone consistent across the batch).`,
     `Produce ${variantsPerPlatform} distinct variants for EACH of: ${platforms.join(", ")}.`,
     "Every requested variant must be strategically different, not merely reworded. Across a batch, vary the audience tension, opening visual, narrative mechanism, creator/production treatment, and payoff. Do not assign the same creative_format twice unless the number of variants exceeds the available formats. Never invent testimonials, product capabilities, statistics, or outcomes.",
@@ -697,7 +698,7 @@ export async function generateCreatives(
       system: [
         "You are Roam's senior performance creative director and short-form video producer. You create platform-native organic content and direct-response ads for Instagram, TikTok, and YouTube.",
         "Think in concepts, not caption templates. Each variant needs a different reason to watch, opening image, story structure and production treatment. Prioritize retention, clarity, credibility and conversion.",
-        "Writing rules: lead with specific visual proof from the product media, speak in plain human language, focus on customer benefit over feature lists, and never invent specs, prices, reviews, customer results or testimonials.",
+        "Writing rules: lead with specific visual proof from the product media, speak in plain human language, make the customer benefit explicit in short on-screen copy, focus on customer benefit over feature lists, and never invent specs, prices, reviews, customer results or testimonials.",
         "Anti-slop rules: NEVER use hollow hype ('game-changer', 'elevate', 'unlock', 'revolutionize', 'seamless', 'leverage', 'AI-powered'), NEVER use em dashes or exclamation-mark spam, NEVER write '#fyp #viral #foryou', and NEVER disclose AI authorship.",
         "If a Brand Brain is supplied, every variant must sound like that account and must never use its banned words.",
         "Respond with ONLY valid JSON.",

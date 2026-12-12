@@ -118,6 +118,19 @@ function parseVisionNotes(notes: string | null | undefined): VisionNotes | null 
   }
 }
 
+function productNameAnswerFrom(instruction: string): string | null {
+  const answer = instruction.match(
+    /(?:^|\n)[ \t]*What is the product or brand name\?[ \t]*(.*)/i
+  )?.[1]?.trim();
+  return answer || null;
+}
+
+function isQuestionnaireResponse(instruction: string): boolean {
+  return /(?:^|\n)\s*(?:What is the product or brand name|Who is the target audience|What is the main offer or campaign goal|Which platforms should we target)\?/im.test(
+    instruction
+  );
+}
+
 /**
  * Chooses where the ad should run.
  *
@@ -197,7 +210,11 @@ export async function POST(req: Request) {
           (typeof body.asset_id === "string" && body.asset_id.trim()) ||
           body.asset_ids?.some((id) => typeof id === "string" && id.trim())
         );
-        if (!hasSubmittedMedia && body.instruction?.trim()) {
+        if (
+          !hasSubmittedMedia &&
+          body.instruction?.trim() &&
+          !isQuestionnaireResponse(body.instruction)
+        ) {
           const decision = await decideRequestIntent(
             body.instruction.trim(),
             Boolean(body.campaign_id)
@@ -344,11 +361,16 @@ export async function POST(req: Request) {
           const shouldRename =
             campaign.product_name === "New product" ||
             campaign.product_name.endsWith("…");
-          const updatedName = suppliedProductName
-            ? suppliedProductName.slice(0, 100)
-            : shouldRename
-              ? campaignNameFrom(body.instruction!)
-              : campaign.product_name;
+          const productNameAnswer = productNameAnswerFrom(
+            [campaign.notes, body.instruction].filter(Boolean).join("\n")
+          );
+          const updatedName = productNameAnswer
+            ? campaignNameFrom(productNameAnswer)
+            : suppliedProductName
+              ? suppliedProductName.slice(0, 100)
+              : shouldRename && !isQuestionnaireResponse(body.instruction!)
+                ? campaignNameFrom(body.instruction!)
+                : campaign.product_name;
           campaign =
             (await updateCampaign(campaign.id, {
               name: updatedName,
@@ -654,7 +676,6 @@ export async function POST(req: Request) {
                   // three platforms, including YouTube Shorts.
                   format: "story",
                   style: vision?.suggested_style,
-                  additionalAssets: assets,
                 }
               );
               updated = reel.creative;
@@ -738,8 +759,10 @@ export async function POST(req: Request) {
           "Check the exports",
           qualityReports.length
             ? `${technicalPasses}/${qualityReports.length} passed technical checks${silentExports ? ` · ${silentExports} silent export(s)` : ""}`
-            : "No video export was available to inspect",
-          qualityReports.length && technicalPasses === qualityReports.length ? "done" : "error"
+            : "Remotion exports do not include a technical QA report",
+          qualityReports.length
+            ? technicalPasses === qualityReports.length ? "done" : "error"
+            : "skipped"
         );
 
         /* ------------------------------------------ 8. creative director QA */
