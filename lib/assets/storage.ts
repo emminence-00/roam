@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import {
   GetObjectCommand,
@@ -186,16 +187,34 @@ export async function readVideoDuration(
 }
 
 /**
- * Grabs a representative frame from a video so the vision model can review
- * the footage. Returns null when ffmpeg is unavailable or the file is remote.
+ * Runs `run` with a local path for a stored video. Remote (R2) objects are
+ * downloaded to a temp file first; without this, vision analysis of uploaded
+ * footage silently returned nothing whenever storage was Cloudflare R2.
  */
-export async function extractVideoFrame(
+async function withLocalVideo<T>(
   filePath: string,
-  atSeconds = 1
-): Promise<Buffer | null> {
-  const localPath = localAssetPath(filePath) ?? (existsSync(filePath) ? filePath : null);
-  if (!localPath) return null;
+  run: (localPath: string) => Promise<T>
+): Promise<T | null> {
+  const local = localAssetPath(filePath) ?? (existsSync(filePath) ? filePath : null);
+  if (local) return run(local);
+  const remote = await readR2Object(filePath);
+  if (!remote) return null;
+  const tmp = join(
+    tmpdir(),
+    `roam-vid-${crypto.randomUUID()}${extname(filePath) || ".mp4"}`
+  );
+  await writeFile(tmp, remote);
+  try {
+    return await run(tmp);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
 
+async function ffmpegFrame(
+  localPath: string,
+  atSeconds: number
+): Promise<Buffer | null> {
   try {
     const { stdout } = await runBinary("ffmpeg", [
       "-ss",
@@ -216,6 +235,58 @@ export async function extractVideoFrame(
   }
 }
 
+/** Runs the bundled ffmpeg with the given arguments (used by reel audio mixing). */
+export async function runFfmpeg(
+  args: string[]
+): Promise<{ stdout: Buffer; stderr: string }> {
+  return runBinary("ffmpeg", args);
+}
+
+export async function videoHasAudibleAudio(filePath: string): Promise<boolean> {
+  try {
+    const { stderr } = await runBinary("ffmpeg", [
+      "-hide_banner",
+      "-i",
+      filePath,
+      "-map",
+      "0:a:0",
+      "-af",
+      "volumedetect",
+      "-f",
+      "null",
+      "-",
+    ]);
+    const match = stderr.match(/max_volume:\s*(-?inf|-?\d+(?:\.\d+)?)\s*dB/i);
+    if (!match) {
+      throw new Error("FFmpeg did not report the source audio level.");
+    }
+    return match[1].toLowerCase() !== "-inf" && Number(match[1]) > -90;
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error
+        ? String(error.stderr ?? "")
+        : "";
+    if (/matches no streams|does not contain any stream/i.test(stderr)) {
+      return false;
+    }
+    throw new Error(
+      `Could not inspect rendered source audio${stderr ? `: ${stderr.slice(-500)}` : "."}`,
+      { cause: error }
+    );
+  }
+}
+
+/**
+ * Grabs a representative frame from a video so the vision model can review
+ * the footage. Returns null when ffmpeg is unavailable or the file is missing.
+ */
+export async function extractVideoFrame(
+  filePath: string,
+  atSeconds = 1
+): Promise<Buffer | null> {
+  return (await withLocalVideo(filePath, (p) => ffmpegFrame(p, atSeconds))) ?? null;
+}
+
 /**
  * Extracts up to 3 keyframes across a video and tiles them side-by-side into
  * a single contact sheet so the vision model can understand the full video.
@@ -232,7 +303,9 @@ export async function extractVideoContactSheet(
   ];
 
   const rawFrames = (
-    await Promise.all(timestamps.map((t) => extractVideoFrame(filePath, t)))
+    (await withLocalVideo(filePath, (p) =>
+      Promise.all(timestamps.map((t) => ffmpegFrame(p, t)))
+    )) ?? []
   ).filter((b): b is Buffer => b !== null && b.length > 0);
 
   if (rawFrames.length === 0) return null;
@@ -281,6 +354,8 @@ export async function storeAssetFile(params: {
   kind: AssetKind;
   /** Stable asset id (used for proxied URLs); generated when omitted. */
   id?: string;
+  /** Fail instead of falling back to another storage provider. */
+  requireR2?: boolean;
 }): Promise<StoredAsset> {
   const id = params.id ?? crypto.randomUUID();
   const safeName = basename(params.filename).replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -288,6 +363,11 @@ export async function storeAssetFile(params: {
   const objectName = `${id}-${safeName.replace(/\.[^.]+$/, "")}${extension}`;
 
   const r2 = getR2Client();
+  if (params.requireR2 && !r2) {
+    throw new Error(
+      "Cloudflare R2 is required for this upload. Configure R2_ENDPOINT, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY."
+    );
+  }
   if (r2) {
     const { bucket, publicBaseUrl } = getR2Config();
     const key = `assets/${objectName}`;
@@ -308,6 +388,12 @@ export async function storeAssetFile(params: {
         provider: "r2",
       };
     } catch (err) {
+      if (params.requireR2) {
+        throw new Error(
+          `Cloudflare R2 upload failed: ${err instanceof Error ? err.message : "unknown error"}`,
+          { cause: err }
+        );
+      }
       console.warn(
         `[assets] R2 upload failed, falling back: ${
           err instanceof Error ? err.message : String(err)

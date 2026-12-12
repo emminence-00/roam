@@ -16,6 +16,7 @@ import {
 } from "@/lib/publishing";
 import { encryptSecret } from "@/lib/publishing/crypto";
 import { clientIdProblem, resolveAppBaseUrl } from "@/lib/publishing/config";
+import { isInstagramPublisherConfigured } from "@/lib/publishing/instagram-publisher";
 
 function requestAppBaseUrl(req: Request): string {
   const forwardedProto = req.headers.get("x-forwarded-proto");
@@ -49,7 +50,9 @@ export async function GET(req: Request) {
     getPlatformSetupStatus(origin),
     resolveAppBaseUrl(origin),
   ]);
-  const configured = setup.some((status) => status.configured);
+  const instagramPublisherConfigured = isInstagramPublisherConfigured();
+  const configured =
+    setup.some((status) => status.configured) || instagramPublisherConfigured;
 
   if (!configured) {
     return NextResponse.json({
@@ -91,10 +94,23 @@ export async function GET(req: Request) {
       },
       platforms: ALLOWED_PLATFORMS.map((id) => {
         const account = snapshot.accounts.find((a) => a.platform === id) ?? null;
+        const usingInstagramPublisher =
+          id === "instagram" && instagramPublisherConfigured;
         return {
           ...PLATFORM_META[id],
-          connected: account?.connected ?? false,
-          account,
+          connected: usingInstagramPublisher || (account?.connected ?? false),
+          account: usingInstagramPublisher ? null : account,
+          publisher: usingInstagramPublisher
+            ? "instagram-publisher"
+            : account?.connected
+              ? "meta-oauth"
+              : null,
+          ...(usingInstagramPublisher
+            ? {
+                connectHint:
+                  "Using the server-side instagram-publisher login. This is an unofficial integration; set both Instagram Publisher environment variables on the server.",
+              }
+            : {}),
           setup: setup.find((item) => item.platform === id) ?? null,
           ...(id === "tiktok" ? { tiktok_settings: tiktokSettings } : {}),
         };

@@ -107,6 +107,34 @@ function normalizeSuggestedStyle(raw: unknown): AdStyle {
   return "editorial";
 }
 
+function dedupeCreativeDrafts(drafts: CreativeDraft[]): CreativeDraft[] {
+  const seen = new Set<string>();
+  return drafts.filter((draft) => {
+    const key = [
+      String(draft.platform ?? "").toLowerCase(),
+      String(draft.hook ?? "").trim().toLowerCase(),
+      String(draft.caption ?? "").trim().toLowerCase().slice(0, 120),
+    ].join("|");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function hasCompleteVideoScript(draft: CreativeDraft): boolean {
+  return Boolean(draft.script?.trim()) && (draft.scene_plan?.length ?? 0) >= 3;
+}
+
+const CREATIVE_FORMATS = [
+  "direct_response",
+  "ugc",
+  "product_demo",
+  "founder_story",
+  "social_proof",
+  "trend_remix",
+  "educational",
+] as const;
+
 /**
  * Reads the uploaded product media with the vision model. Returns null when
  * the media cannot be inspected (no vision provider available, or a video
@@ -680,12 +708,12 @@ export async function generateCreatives(
     `Campaign Style Lock: "${styleLock}" (keep visual tone consistent across the batch).`,
     `Produce ${variantsPerPlatform} distinct variants for EACH of: ${platforms.join(", ")}.`,
     "Every requested variant must be strategically different, not merely reworded. Across a batch, vary the audience tension, opening visual, narrative mechanism, creator/production treatment, and payoff. Do not assign the same creative_format twice unless the number of variants exceeds the available formats. Never invent testimonials, product capabilities, statistics, or outcomes.",
-    "For each concept include a concise concept_name, strategic_angle, audience_tension, opening_visual, proof_required, production_requirements, and a clear experiment_hypothesis. A concept must be executable with the supplied assets or explicitly list the missing footage to capture.",
+    "Make concept_name a clear, literal working title that describes the actual video and its product; avoid vague, poetic, or unrelated titles. For each concept include strategic_angle, audience_tension, opening_visual, proof_required, production_requirements, and a clear experiment_hypothesis. A concept must be executable with the supplied assets or explicitly list the missing footage to capture.",
     "UGC means a believable creator-style concept with natural spoken language, handheld framing, lived-in setting and specific demonstrations. Do not claim a real person used or endorsed the product unless that testimony was supplied. Label invented creator dialogue as a script/concept, never as a real testimonial.",
     "A social-proof concept may only use reviews, ratings, customer quotes or results explicitly present in the supplied brief/assets. If no proof exists, create a demonstration or educational concept instead.",
     "A trend_remix must be based on a source-backed trend in the user brief. Adapt the broad format, pacing, or storytelling mechanic to this brand; do not reproduce another creator's script, exact shot sequence, likeness, watermark, or distinctive edit. If no verified trend source exists, do not pretend a trend is current.",
-    "For every video variant, return a practical scene_plan with 3-8 timed shots. Each shot needs start_sec, duration_sec, shot, action, overlay, edit, optional audio_direction, and a natural spoken voiceover line when narration fits. Also return one complete voiceover string containing ONLY words to be spoken aloud (no timestamps, scene labels, or stage directions), paced for roughly 2 words per second and short enough to finish naturally within the video duration. Make the scenes filmable using the uploaded assets or clearly mark what new footage is needed. Do not invent footage that already exists.",
-    "Use distinct opening visuals and narrative structures between variants. Avoid four generic text beats over one still image. Specify what the viewer sees and what changes in each shot.",
+    "For every video variant, return exactly 4 timed storyboard scenes because the renderer produces four beats. Use a coherent arc: (1) a specific question/problem, (2) reveal the relevant product detail, (3) demonstrate or explain the evidence-backed benefit, and (4) a concise answer/payoff with a natural CTA. Each scene needs start_sec, duration_sec, a filmable shot, a visible action, a short overlay of 2-6 words, an edit direction, a restrained audio_direction for one sound effect, and a natural spoken voiceover line. Do not repeat the same shot or copy in different scenes. Also return one complete voiceover string containing ONLY the four spoken lines in order (no timestamps, scene labels, or stage directions), paced naturally to finish within about 13 seconds. Make scenes executable with supplied assets or explicitly say what new footage must be captured; never imply missing footage already exists.",
+    "Use distinct opening visuals and narrative structures between variants. Do not use generic text beats over the same still image as if they were separate product demonstrations. The overlay and voiceover must work together: the overlay is a short visual anchor, while the voiceover answers the viewer's question with supported specifics.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -704,7 +732,10 @@ export async function generateCreatives(
         "Respond with ONLY valid JSON.",
       ].join(" "),
       userPrompt: [
-        brief,
+        brief.replace(
+          `Produce ${variantsPerPlatform} distinct variants for EACH of: ${platforms.join(", ")}.`,
+          "Produce only the missing concepts requested below."
+        ),
         "",
         "Return JSON: {\"variants\": [ ... ]}",
         "Each variant object:",
@@ -727,40 +758,109 @@ export async function generateCreatives(
     const detail = error instanceof Error ? error.message : "Unknown model error";
     throw new Error(`Creative generation failed. No placeholder ads were created. ${detail}`);
   }
-  if (drafts.length === 0) {
-    throw new Error("Creative generation returned no concepts. Try again or check the configured JSON model.");
+  const requiredCount = variantsPerPlatform * platforms.length;
+  // Models can return enough concepts but repeat the same format. Keep the
+  // distinct formats and ask the model to replace only the missing slots.
+  drafts = dedupeCreativeDrafts(drafts).filter(hasCompleteVideoScript);
+  const platformForDraft = (draft: CreativeDraft) =>
+    platforms.includes(draft.platform as SocialPlatform)
+      ? draft.platform as SocialPlatform
+      : platforms[0];
+  const selectDiverseDrafts = (platform: SocialPlatform) => {
+    const platformDrafts = drafts.filter((draft) => platformForDraft(draft) === platform);
+    const uniqueFormats = new Set<string>();
+    const distinct: CreativeDraft[] = [];
+    const remaining: CreativeDraft[] = [];
+
+    for (const draft of platformDrafts) {
+      const format = String(draft.creative_format ?? "").toLowerCase();
+      if (CREATIVE_FORMATS.includes(format as (typeof CREATIVE_FORMATS)[number]) && !uniqueFormats.has(format)) {
+        uniqueFormats.add(format);
+        distinct.push(draft);
+      } else {
+        remaining.push(draft);
+      }
+    }
+
+    const distinctRequired = Math.min(variantsPerPlatform, CREATIVE_FORMATS.length);
+    if (uniqueFormats.size < distinctRequired) {
+      return distinct.slice(0, variantsPerPlatform);
+    }
+    return [...distinct, ...remaining].slice(0, variantsPerPlatform);
+  };
+  const getPlatformNeeds = () =>
+    platforms.map((platform) => {
+      const selected = selectDiverseDrafts(platform);
+      const usedFormats = new Set(
+        selected.map((draft) => String(draft.creative_format ?? "").toLowerCase())
+      );
+      const missing = Math.max(0, variantsPerPlatform - selected.length);
+      return {
+        platform,
+        selected,
+        missing,
+        formats: CREATIVE_FORMATS.filter((format) => !usedFormats.has(format)).slice(0, missing),
+      };
+    });
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const missingByPlatform = getPlatformNeeds().filter((need) => need.missing > 0);
+    if (missingByPlatform.length === 0) break;
+
+    try {
+      const completion = await generateStrictJson<{ variants: CreativeDraft[] }>({
+        system: [
+          "You are Roam's senior performance creative director and short-form video producer.",
+          "Create only the missing concepts and use the exact creative_format requested for each slot.",
+          "Make every concept distinct from the existing concepts and each other.",
+          "Never invent product capabilities, statistics, outcomes, or testimonials. Respond with ONLY valid JSON.",
+        ].join(" "),
+        userPrompt: [
+          brief.replace(
+            `Produce ${variantsPerPlatform} distinct variants for EACH of: ${platforms.join(", ")}.`,
+            "Produce only the missing concepts requested below."
+          ),
+          "",
+          "The prior pass did not fill all required distinct creative-format slots. Complete these exact platform slots:",
+          ...missingByPlatform.map(({ platform, missing, formats: missingFormats }) =>
+            `- ${platform}: ${missing} additional distinct video concept${missing === 1 ? "" : "s"}${missingFormats.length ? `; use these creative_format values once each: ${missingFormats.join(", ")}` : ""}`
+          ),
+          `Allowed creative_format values: ${CREATIVE_FORMATS.join(", ")}.`,
+          "Do not repeat or closely paraphrase these existing concepts:",
+          ...drafts.map((draft) => `- ${draft.platform ?? platforms[0]} | ${draft.concept_name ?? ""} | ${draft.hook ?? ""} | ${draft.creative_format ?? ""}`),
+          "",
+          "Return JSON: {\"variants\": [ ... ]}",
+          "Each variant must include platform, concept_name, strategic_angle, audience_tension, opening_visual, proof_required, production_requirements, experiment_hypothesis, creative_format, framework, visual_style, hook, caption, script, production_notes, voiceover, scene_plan with at least 3 timed shots, on_screen_text, cta, hashtags, and why_it_works.",
+          ...missingByPlatform.map(({ platform }) => PLATFORM_BRIEFS[platform]),
+        ].join("\n"),
+        maxTokens: 7000,
+      });
+      drafts = dedupeCreativeDrafts([
+        ...drafts,
+        ...(Array.isArray(completion.data.variants) ? completion.data.variants : []),
+      ]).filter(hasCompleteVideoScript);
+      tokensUsed += completion.tokensUsed;
+      if (!Array.isArray(completion.data.variants) || completion.data.variants.length === 0) break;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unknown model error";
+      throw new Error(`The model returned an incomplete batch and could not fill the missing concepts. No videos were rendered. ${detail}`);
+    }
   }
 
-  // Models occasionally return the same angle twice. Drop exact repeats so
-  // the canvas does not show two identical ad cards for one idea.
-  const seenDrafts = new Set<string>();
-  drafts = drafts.filter((draft) => {
-    const key = [
-      String(draft.platform ?? "").toLowerCase(),
-      String(draft.hook ?? "").trim().toLowerCase(),
-      String(draft.caption ?? "").trim().toLowerCase().slice(0, 120),
-    ].join("|");
-    if (seenDrafts.has(key)) return false;
-    seenDrafts.add(key);
-    return true;
-  });
+  const finalPlatformNeeds = getPlatformNeeds();
+  drafts = finalPlatformNeeds.flatMap((need) => need.selected);
 
-  const requiredCount = variantsPerPlatform * platforms.length;
-  const underproduced = drafts.filter((draft) => !draft.script?.trim() || (draft.scene_plan?.length ?? 0) < 3);
+  const underproduced = drafts.filter((draft) => !hasCompleteVideoScript(draft));
   if (underproduced.length) {
     throw new Error(`Creative generation returned ${underproduced.length} concept(s) without a complete script and at least 3 storyboard shots. No incomplete concepts were saved.`);
   }
-  const formats = new Set(["direct_response", "ugc", "product_demo", "founder_story", "social_proof", "trend_remix", "educational"]);
-  for (const platform of platforms) {
-    const platformDrafts = drafts.filter((draft) => String(draft.platform ?? "").toLowerCase() === platform);
-    const distinctFormats = new Set(platformDrafts.map((draft) => String(draft.creative_format ?? "").toLowerCase()).filter((format) => formats.has(format)));
-    if (platformDrafts.length >= variantsPerPlatform && distinctFormats.size < Math.min(variantsPerPlatform, formats.size)) {
-      throw new Error(`Creative generation returned repetitive ${platform} concepts. Roam requires distinct creative formats; no duplicate filler was saved. Try again.`);
-    }
-  }
   if (drafts.length < requiredCount) {
+    const unresolvedFormats = finalPlatformNeeds
+      .filter((need) => need.missing > 0)
+      .map((need) => `${need.platform}: ${need.missing} distinct concept${need.missing === 1 ? "" : "s"}`)
+      .join("; ");
     throw new Error(
-      `Creative model returned ${drafts.length} distinct concepts; ${requiredCount} were requested. No repetitive filler was added. Try again.`
+      `The model could not produce the requested number of complete, distinct video concepts after two completion attempts (${unresolvedFormats}). No concepts were saved and video rendering did not start. Try a different model or request fewer concepts.`
     );
   }
 
@@ -829,6 +929,7 @@ export async function reviewCreativeBatch(
         "You are a skeptical senior creative QA reviewer for short-form social video.",
         "Review the actual concept, storyboard, script, rendered technical report and available media notes.",
         "Do not predict views or call anything viral. Penalize generic hooks, unsupported claims, repeated concepts, impossible shots, weak product integration, fake testimonials, pacing gaps and missing proof.",
+        "For video, check that the four beats form one clear story, each overlay matches its spoken line, shot/action directions are visibly distinct and executable with the supplied media, and audio claims match rendered_audio_mode. Penalize repeated framing and any promise of a demonstration the available media cannot show.",
         "A technical export pass does not mean the ad is creatively good. A photo-only render must not be described as generated live-action footage.",
         "Return strict JSON only. Use verdict ready only when the concept is specific, credible and executable; otherwise revise.",
       ].join(" "),

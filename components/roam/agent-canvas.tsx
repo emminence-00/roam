@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Children,
+  isValidElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -101,7 +109,7 @@ const QUICK_PROMPTS = [
   {
     label: "Remix as 9:16 reel",
     instruction:
-      "Create a 9:16 delayed-reveal video reel with tease, reveal, and loop-back payoff for Instagram, TikTok, and YouTube Shorts.",
+      "Create one 9:16 delayed-reveal video with a tease, reveal, and loop-back payoff.",
   },
   {
     label: "More variants",
@@ -123,8 +131,89 @@ const STEP_ICON: Record<CanvasStep["status"], string> = {
   skipped: "–",
 };
 
+const CHART_COLORS = ["#8b5cf6", "#06b6d4", "#f59e0b", "#ec4899", "#22c55e", "#64748b"];
+
 function nowId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function markdownNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(markdownNodeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return markdownNodeText(node.props.children);
+  }
+  return "";
+}
+
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  const rows: string[][] = [];
+  function collectRows(node: ReactNode) {
+    Children.forEach(node, (child) => {
+      if (!isValidElement<{ children?: ReactNode }>(child)) return;
+      if (child.type === "tr") {
+        rows.push(Children.toArray(child.props.children).map(markdownNodeText));
+      } else {
+        collectRows(child.props.children);
+      }
+    });
+  }
+  collectRows(children);
+
+  const chartRows = rows.slice(1).map(([label, rawValue]) => ({
+    label: label?.trim() ?? "",
+    value: Number.parseFloat((rawValue ?? "").replace(/[,$%\s]/g, "")),
+  }));
+  const total = chartRows.reduce((sum, row) => sum + row.value, 0);
+  const canChart =
+    rows[0]?.length === 2 &&
+    chartRows.length >= 2 &&
+    chartRows.length <= 6 &&
+    chartRows.every((row) => row.label && Number.isFinite(row.value) && row.value > 0) &&
+    Number.isFinite(total);
+
+  let chart = "";
+  if (canChart) {
+    let position = 0;
+    chart = `conic-gradient(${chartRows.map((row, index) => {
+      const start = position;
+      position += (row.value / total) * 100;
+      return `${CHART_COLORS[index]} ${start}% ${position}%`;
+    }).join(", ")})`;
+  }
+
+  return (
+    <div className="my-4 space-y-3">
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <table className="w-full border-collapse text-left text-xs">{children}</table>
+      </div>
+      {canChart && (
+        <div className="flex flex-wrap items-center gap-4 rounded-lg border border-border bg-muted/20 p-3">
+          <div
+            role="img"
+            aria-label={`Pie chart of ${rows[0]?.[0] ?? "categories"} by ${rows[0]?.[1] ?? "value"}`}
+            className="size-24 shrink-0 rounded-full border border-border/70"
+            style={{ background: chart }}
+          />
+          <ul className="grid min-w-36 flex-1 grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+            {chartRows.map((row, index) => (
+              <li key={`${row.label}-${index}`} className="flex min-w-0 items-center gap-2 text-xs">
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: CHART_COLORS[index] }}
+                />
+                <span className="truncate">{row.label}</span>
+                <span className="ml-auto shrink-0 font-medium text-muted-foreground">
+                  {((row.value / total) * 100).toFixed(1)}%
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function formatFileSize(bytes: number) {
@@ -136,9 +225,9 @@ function formatFileSize(bytes: number) {
 /**
  * The agent canvas.
  *
- * The user drops a product photo or types a goal. Everything else is the
- * agent's job: it picks the platforms, writes the copy, renders the ad
- * images, and only stops to ask for approval before anything goes live.
+ * The user drops a product photo or types a goal. For video requests, Roam
+ * asks for the focus and platform, then creates one video; ad requests retain
+ * automatic platform selection and batch generation.
  */
 export function AgentCanvas({
   activeCampaignId,
@@ -1552,68 +1641,85 @@ function CanvasBlockView({
           {isUser ? (
             <p className="whitespace-pre-wrap leading-relaxed">{block.text}</p>
           ) : (
-            <div className="space-y-3 leading-relaxed">
+            <div className="agent-markdown space-y-3 leading-relaxed [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={{
-                  p: ({ children }) => <p>{children}</p>,
+                  p: ({ children }) => (
+                    <p className="text-sm leading-6 text-foreground/90">{children}</p>
+                  ),
                   h1: ({ children }) => (
-                    <h1 className="text-xl font-semibold tracking-tight">{children}</h1>
+                    <h1 className="border-b border-border pb-2 text-xl font-semibold tracking-tight">
+                      {children}
+                    </h1>
                   ),
                   h2: ({ children }) => (
-                    <h2 className="text-lg font-semibold tracking-tight">{children}</h2>
+                    <h2 className="mt-5 text-lg font-semibold tracking-tight text-foreground">
+                      {children}
+                    </h2>
                   ),
                   h3: ({ children }) => (
-                    <h3 className="text-base font-semibold">{children}</h3>
+                    <h3 className="mt-4 text-sm font-semibold text-foreground">{children}</h3>
                   ),
                   ul: ({ children }) => (
-                    <ul className="list-disc space-y-1 pl-5">{children}</ul>
+                    <ul className="list-disc space-y-1.5 pl-5 marker:text-primary">{children}</ul>
                   ),
                   ol: ({ children }) => (
-                    <ol className="list-decimal space-y-1 pl-5">{children}</ol>
+                    <ol className="list-decimal space-y-1.5 pl-5 marker:font-semibold marker:text-primary">
+                      {children}
+                    </ol>
                   ),
-                  li: ({ children }) => <li className="pl-1">{children}</li>,
+                  li: ({ children }) => (
+                    <li className="pl-1 text-sm leading-6 text-foreground/90">{children}</li>
+                  ),
+                  strong: ({ children }) => (
+                    <strong className="font-semibold text-foreground">{children}</strong>
+                  ),
                   a: ({ href, children }) => (
                     <a
                       href={href}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-primary underline underline-offset-4 hover:opacity-80"
+                      className="font-medium text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary"
                     >
                       {children}
                     </a>
                   ),
                   blockquote: ({ children }) => (
-                    <blockquote className="border-l-2 border-primary/50 pl-3 text-muted-foreground">
+                    <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/5 py-2 pl-3 pr-2 text-sm text-muted-foreground">
                       {children}
                     </blockquote>
                   ),
                   pre: ({ children }) => (
-                    <pre className="overflow-x-auto rounded-md border border-border bg-muted/60 p-3 text-xs leading-5">
+                    <pre className="overflow-x-auto rounded-lg border border-border bg-muted/60 p-4 text-xs leading-5">
                       {children}
                     </pre>
                   ),
                   code: ({ children }) => (
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.9em]">
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.9em] text-primary">
                       {children}
                     </code>
                   ),
-                  table: ({ children }) => (
-                    <table className="w-full border-collapse text-left text-xs">
+                  table: ({ children }) => <MarkdownTable>{children}</MarkdownTable>,
+                  thead: ({ children }) => (
+                    <thead className="bg-muted/50 text-muted-foreground">{children}</thead>
+                  ),
+                  tr: ({ children }) => (
+                    <tr className="transition-colors even:bg-muted/20 hover:bg-muted/40">
                       {children}
-                    </table>
+                    </tr>
                   ),
                   th: ({ children }) => (
-                    <th className="border-b border-border px-2 py-1.5 font-semibold">
+                    <th className="whitespace-nowrap border-b border-border px-3 py-2 font-semibold">
                       {children}
                     </th>
                   ),
                   td: ({ children }) => (
-                    <td className="border-b border-border/70 px-2 py-1.5">
+                    <td className="border-b border-border/70 px-3 py-2 text-foreground/90">
                       {children}
                     </td>
                   ),
-                  hr: () => <hr className="border-border" />,
+                  hr: () => <hr className="my-4 border-border" />,
                 }}
               >
                 {block.text}
@@ -1628,6 +1734,7 @@ function CanvasBlockView({
         <QuestionsCard
           intro={block.intro}
           questions={block.questions}
+          submitLabel={block.submitLabel}
           onSubmit={(text) => onAnswerQuestions?.(text)}
         />
       );
@@ -1672,8 +1779,12 @@ function CanvasBlockView({
 
     case "error":
       return (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {block.message}
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/[0.04] px-4 py-3"
+        >
+          <p className="text-sm font-semibold text-destructive">Couldn&apos;t finish this run</p>
+          <p className="mt-1 text-sm leading-6 text-foreground/80">{block.message}</p>
         </div>
       );
 
@@ -2566,10 +2677,12 @@ function CreativeCard({
 function QuestionsCard({
   intro,
   questions,
+  submitLabel,
   onSubmit,
 }: {
   intro: string;
   questions: CanvasQuestion[];
+  submitLabel?: string;
   onSubmit: (answerText: string) => void;
 }) {
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -2614,6 +2727,12 @@ function QuestionsCard({
   const hasAnyAnswer = questions.some(
     (q) =>
       (selected[q.id]?.length ?? 0) > 0 || (custom[q.id] ?? "").trim().length > 0
+  );
+  const missingRequiredAnswer = questions.some(
+    (q) =>
+      q.required &&
+      (selected[q.id]?.length ?? 0) === 0 &&
+      !(custom[q.id] ?? "").trim()
   );
 
   return (
@@ -2668,10 +2787,10 @@ function QuestionsCard({
       <div className="flex items-center justify-end pt-1">
         <Button
           size="sm"
-          disabled={submitted || !hasAnyAnswer}
+          disabled={submitted || !hasAnyAnswer || missingRequiredAnswer}
           onClick={handleSubmit}
         >
-          {submitted ? "Submitted" : "Continue & Generate Ads"}
+          {submitted ? "Submitted" : submitLabel ?? "Continue & Generate Ads"}
         </Button>
       </div>
     </div>

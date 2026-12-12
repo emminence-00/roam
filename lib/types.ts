@@ -53,7 +53,11 @@ export interface PreflightReport {
 }
 
 /** LLM providers Roam can talk to. */
-export type LlmProviderId = "nvidia" | "anthropic" | "openai-compatible";
+export type LlmProviderId =
+  | "nvidia"
+  | "anthropic"
+  | "gemini"
+  | "openai-compatible";
 
 /**
  * Active model wiring. Stored in `settings.model_config` (jsonb) and editable
@@ -185,13 +189,31 @@ export interface Asset {
 }
 
 
+export type RenderedAudioMode =
+  | "voiceover"
+  | "voiceover_music"
+  | "source_audio"
+  | "source_audio_music"
+  | "source_audio_voiceover"
+  | "source_audio_voiceover_music"
+  | "sound_effects"
+  | "source_audio_sound_effects"
+  | "voiceover_sound_effects"
+  | "source_audio_voiceover_sound_effects"
+  | "music_sound_effects"
+  | "source_audio_music_sound_effects"
+  | "voiceover_music_sound_effects"
+  | "source_audio_voiceover_music_sound_effects"
+  | "music"
+  | "silent";
+
 export interface ProductionQualityReport {
   score: number;
   duration_sec: number;
   width: number;
   height: number;
   has_audio: boolean;
-  audio_mode: "voiceover" | "voiceover_music" | "source_audio" | "source_audio_music" | "music" | "silent";
+  audio_mode: RenderedAudioMode;
   checks: { label: string; passed: boolean; detail: string }[];
   warnings: string[];
   inspected_at: string;
@@ -256,7 +278,7 @@ export interface CreativePayload {
   rendered_video_url?: string;
   rendered_video_format?: string;
   rendered_video_duration?: number;
-  rendered_audio_mode?: "voiceover" | "voiceover_music" | "source_audio" | "source_audio_music" | "music" | "silent";
+  rendered_audio_mode?: RenderedAudioMode;
   production_qa?: ProductionQualityReport;
   rendered_visual_review?: {
     score: number;

@@ -49,7 +49,12 @@ interface RoamStatePayload {
   store?: StoreInfoPayload;
   settings?: Settings;
   dailyTokensUsed?: number;
-  audio?: { ttsConfigured: boolean; provider: string };
+  audio?: {
+    ttsConfigured: boolean;
+    soundEffectsConfigured: boolean;
+    musicBedConfigured: boolean;
+    provider: string;
+  };
 }
 
 /**
@@ -497,11 +502,11 @@ export function RoamApp() {
                   <div className="rounded-lg border border-border bg-card p-4">
                     <div className="flex items-center justify-between gap-3">
                       <div>
-                        <p className="text-sm font-medium">AI voiceover</p>
-                        <p className="mt-1 text-xs text-muted-foreground">ElevenLabs text-to-speech for spoken narration in rendered videos.</p>
+                        <p className="text-sm font-medium">Narration and sound effects</p>
+                        <p className="mt-1 text-xs text-muted-foreground">ElevenLabs narration and up to three timed sound effects based on the storyboard.</p>
                       </div>
                       <span className={`rounded-full border px-2 py-1 text-[10px] font-medium ${state?.audio?.ttsConfigured ? "border-measured/40 bg-measured/10 text-measured" : "border-border bg-muted text-muted-foreground"}`}>
-                        {state?.audio?.ttsConfigured ? "Configured" : "Not configured"}
+                        {state?.audio?.ttsConfigured ? "Voice configured" : state?.audio?.soundEffectsConfigured ? "Effects configured" : "Not configured"}
                       </span>
                     </div>
                     <div className="mt-4 space-y-2 rounded-md bg-muted/50 p-3 font-mono text-[11px]">
@@ -510,7 +515,24 @@ export function RoamApp() {
                       <p>ELEVENLABS_MODEL_ID=eleven_multilingual_v2</p>
                     </div>
                     <p className="mt-3 text-xs leading-5 text-muted-foreground">
-                      Add these to your server .env file and restart Roam. The voiceover is mixed into the MP4 automatically. Without a key, still-image videos have no narration; source-video audio is preserved when available.
+                      Add the API key to your server environment to enable generated sound effects; add the voice ID as well to enable narration. Each render can make up to three sound-effect requests and may incur ElevenLabs usage charges. If the key is missing, generated effects are skipped.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-card p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-medium">Licensed music bed</p>
+                          <p className="mt-1 text-xs text-muted-foreground">Background music mixed under narration, effects, or source audio.</p>
+                      </div>
+                      <span className={`rounded-full border px-2 py-1 text-[10px] font-medium ${state?.audio?.musicBedConfigured ? "border-measured/40 bg-measured/10 text-measured" : "border-border bg-muted text-muted-foreground"}`}>
+                        {state?.audio?.musicBedConfigured ? "Path set" : "Not configured"}
+                      </span>
+                    </div>
+                    <div className="mt-4 rounded-md bg-muted/50 p-3 font-mono text-[11px]">
+                      <p>ROAM_MUSIC_BED_PATH=/absolute/path/to/licensed-music.mp3</p>
+                    </div>
+                    <p className="mt-3 text-xs leading-5 text-muted-foreground">
+                      Use only a music file you own or are licensed to use. Music discovery results are not downloaded or mixed into videos.
                     </p>
                   </div>
                   <div className="rounded-lg border border-border p-4 space-y-3">

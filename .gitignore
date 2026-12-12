@@ -38,6 +38,7 @@ yarn-error.log*
 .env*
 !.env.example
 data/.roam-token-secret
+data/instagram-publisher/
 
 # OS / editor files
 .DS_Store

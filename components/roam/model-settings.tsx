@@ -23,6 +23,7 @@ interface ModelSettingsPanelProps {
 const PROVIDER_LABELS: Record<LlmProviderId, string> = {
   nvidia: "NVIDIA NIM",
   anthropic: "Anthropic",
+  gemini: "Google Gemini",
   "openai-compatible": "OpenAI-compatible",
 };
 

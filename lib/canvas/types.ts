@@ -14,6 +14,7 @@ export interface CanvasQuestion {
   prompt: string;
   multiSelect?: boolean;
   options: string[];
+  required?: boolean;
   allowCustom?: boolean;
   customPlaceholder?: string;
 }
@@ -24,7 +25,7 @@ export type CanvasBlock =
   | { kind: "steps"; steps: CanvasStep[] }
   | { kind: "creative"; creative: Creative; campaign: Campaign | null }
   | { kind: "vision"; notes: VisionNotes }
-  | { kind: "questions"; intro: string; questions: CanvasQuestion[] }
+  | { kind: "questions"; intro: string; questions: CanvasQuestion[]; submitLabel?: string }
   | { kind: "error"; message: string };
 
 export interface CanvasStep {

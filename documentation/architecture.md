@@ -46,13 +46,13 @@ A single server-sent-event stream that runs the whole job and narrates it:
 4. **Plan production** — the canvas reports the storyboard, planned shots,
     narration coverage and sound direction before rendering. The creative card
     exposes each shot, action, edit, spoken line and audio cue for review.
-5. **Produce the video** — `renderCreativeReel()` cuts supplied source footage
-    into scene-sized segments, or animates the product still when no video is
-    supplied; it composites timed overlays and mixes ElevenLabs narration,
-    source audio and an optional user-supplied licensed music bed.
-6. **Check the export** — `ffprobe` and FFmpeg inspect video stream, dimensions,
-    duration, audio stream and measured audio level. The report is explicitly a
-    technical export check, not a prediction of creative performance.
+5. **Produce the video** — `renderCreativeReel()` animates supplied imagery or
+    uses supplied footage as its visual source; it adds Roam-authored title and
+    caption motion, then mixes ElevenLabs narration, audible source audio and an
+    optional user-supplied licensed music bed.
+6. **Report audio** — the creative payload records which configured audio
+    sources were mixed. This is not a prediction of creative performance or a
+    complete loudness/quality certification.
 7. **Publish** — stays `pending` until the user approves. That is the only
     place the agent waits for a human.
 

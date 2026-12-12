@@ -49,6 +49,7 @@ interface PlatformInfo {
   connectHint: string;
   connected: boolean;
   account: PlatformAccount | null;
+  publisher?: "instagram-publisher" | "meta-oauth" | null;
   setup: PlatformSetup | null;
   tiktok_settings?: {
     privacyLevels: TikTokPrivacyLevel[];
@@ -465,7 +466,11 @@ export function PlatformSettingsPanel({
                 variant={platform.connected ? "secondary" : "outline"}
                 className="text-[10px]"
               >
-                {platform.connected ? "connected" : "not connected"}
+                {platform.publisher === "instagram-publisher"
+                  ? "server uploader"
+                  : platform.connected
+                    ? "connected"
+                    : "not connected"}
               </Badge>
               {platform.account?.reauthRequired && (
                 <Badge variant="outline" className="text-[10px]">
@@ -480,22 +485,28 @@ export function PlatformSettingsPanel({
             </div>
             <div className="flex items-center gap-1.5">
               {platform.connected ? (
-                <>
-                  {platform.account?.handle && (
-                    <span className="text-[11px] text-muted-foreground">
-                      @{platform.account.handle}
-                    </span>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => disconnect(platform.id)}
-                    disabled={busy === platform.id}
-                  >
-                    <Unplug className="size-3.5" />
-                    Disconnect
-                  </Button>
-                </>
+                platform.publisher === "instagram-publisher" ? (
+                  <span className="text-[11px] text-muted-foreground">
+                    configured on server
+                  </span>
+                ) : (
+                  <>
+                    {platform.account?.handle && (
+                      <span className="text-[11px] text-muted-foreground">
+                        @{platform.account.handle}
+                      </span>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => disconnect(platform.id)}
+                      disabled={busy === platform.id}
+                    >
+                      <Unplug className="size-3.5" />
+                      Disconnect
+                    </Button>
+                  </>
+                )
               ) : (
                 <Button
                   size="sm"

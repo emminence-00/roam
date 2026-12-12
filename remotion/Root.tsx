@@ -17,10 +17,10 @@ const defaultProps = (platform: ReelProps["platform"]): ReelProps => ({
   offer: null,
   cta: "Discover it",
   scenes: [
-    { headline: "A detail worth noticing", caption: "Look closer" },
-    { headline: "Made for everyday moments", caption: "Thoughtfully designed" },
-    { headline: "See what makes it different", caption: "A closer look" },
-    { headline: "Your next favorite", caption: "Discover it", closing: true },
+    { headline: "A detail worth noticing", caption: "Look closer", shot: "Hero product shot", action: "Reveal the product", edit: "Clean cut" },
+    { headline: "Made for everyday moments", caption: "Thoughtfully designed", shot: "Close product detail", action: "Show the material", edit: "Push in" },
+    { headline: "See what makes it different", caption: "A closer look", shot: "Product in context", action: "Show its useful detail", edit: "Match cut" },
+    { headline: "Your next favorite", caption: "Discover it", shot: "Branded end card", action: "Hold on the product", edit: "End card", closing: true },
   ],
 });
 

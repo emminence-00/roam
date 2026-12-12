@@ -49,6 +49,11 @@ import {
   instagramWebhookUrl,
   isWebhookVerifyTokenConfigured,
 } from "./webhook";
+import {
+  getInstagramPublisherCredentials,
+  isInstagramPublisherConfigured,
+  publishWithInstagramPublisher,
+} from "./instagram-publisher";
 
 export const ALLOWED_PLATFORMS = ["instagram", "tiktok", "youtube"] as const;
 export type AllowedPlatform = (typeof ALLOWED_PLATFORMS)[number];
@@ -188,7 +193,8 @@ export async function getPlatformSetupStatus(
 
 export async function isPublishingConfigured(): Promise<boolean> {
   const setup = await getPlatformSetupStatus();
-  return setup.some((status) => status.configured);
+  return setup.some((status) => status.configured) ||
+    isInstagramPublisherConfigured();
 }
 
 /* ------------------------------------------------------------ connections */
@@ -506,6 +512,28 @@ export async function publishMedia(
 
   for (const platform of platforms) {
     try {
+      if (platform === "instagram") {
+        const publisherCredentials = getInstagramPublisherCredentials();
+        if (publisherCredentials) {
+          const result = await publishWithInstagramPublisher({
+            media: options.media,
+            mimeType: options.mimeType ?? (options.isVideo ? "video/mp4" : "image/jpeg"),
+            caption: caption.slice(0, PLATFORM_META.instagram.captionLimit),
+            isVideo: options.isVideo,
+          });
+          warnings.push(
+            "Uploaded with the unofficial instagram-publisher login. Meta Insights cannot retrieve metrics for posts created this way."
+          );
+          results.push({
+            platform,
+            post_id: result.postId,
+            url: result.url,
+          });
+          raw.instagram = result;
+          continue;
+        }
+      }
+
       const connection: DecryptedConnection =
         await getValidConnection(platform);
 

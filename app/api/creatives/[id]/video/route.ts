@@ -5,7 +5,7 @@ import type { AdStyle } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 /**
  * Renders a 9:16 (or 16:9) Remotion MP4 from the creative's script and product

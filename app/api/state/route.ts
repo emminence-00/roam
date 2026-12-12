@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { getDailyTokensUsed, getSettings } from "@/lib/db";
 import { getStoreInfo } from "@/lib/store";
+import {
+  isElevenLabsConfigured,
+  isElevenLabsSoundEffectsConfigured,
+} from "@/lib/creative/audio";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +27,9 @@ export async function GET() {
       settings,
       dailyTokensUsed,
       audio: {
-        ttsConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
+        ttsConfigured: isElevenLabsConfigured(),
+        soundEffectsConfigured: isElevenLabsSoundEffectsConfigured(),
+        musicBedConfigured: Boolean(process.env.ROAM_MUSIC_BED_PATH?.trim()),
         provider: "ElevenLabs",
       },
     });

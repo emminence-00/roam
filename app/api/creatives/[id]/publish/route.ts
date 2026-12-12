@@ -8,6 +8,7 @@ import {
 import { publishCreative } from "@/lib/creative/publisher";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 180;
 
 function startOfToday(): number {
   const now = new Date();

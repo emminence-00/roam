@@ -208,11 +208,23 @@ export const MODEL_CATALOG: ModelDescriptor[] = [
     contextWindow: 200000,
     defaultMaxTokens: 8192,
   },
+
+  // ---------------------------------------------------------------- Gemini
+  {
+    id: "gemini-4-hydrogen",
+    provider: "gemini",
+    label: "Gemini 4 Hydrogen",
+    description: "Fast multimodal model for agentic and everyday workflows.",
+    capabilities: { tools: true, json: true, vision: true, reasoning: true },
+    contextWindow: 1048576,
+    defaultMaxTokens: 8192,
+  },
 ];
 
 export const PROVIDER_LABELS: Record<LlmProviderId, string> = {
   nvidia: "NVIDIA NIM",
   anthropic: "Anthropic",
+  gemini: "Google Gemini",
   "openai-compatible": "OpenAI-compatible",
 };
 
@@ -232,6 +244,11 @@ export const PROVIDER_DEFAULTS: Record<LlmProviderId, ProviderDefaults> = {
     agentModel: "claude-sonnet-5-5",
     visionModel: "claude-sonnet-5-5",
     envVar: "ANTHROPIC_API_KEY",
+  },
+  gemini: {
+    agentModel: "gemini-4-hydrogen",
+    visionModel: "gemini-4-hydrogen",
+    envVar: "GEMINI_API_KEY",
   },
   "openai-compatible": {
     agentModel: NVIDIA_TEXT_DEFAULT,
@@ -263,6 +280,7 @@ export function providerForModel(id: string): LlmProviderId {
   const known = findModel(id);
   if (known) return known.provider;
   if (id.startsWith("claude")) return "anthropic";
+  if (id.startsWith("gemini-")) return "gemini";
   if (id.includes("/")) return "nvidia";
   return "openai-compatible";
 }

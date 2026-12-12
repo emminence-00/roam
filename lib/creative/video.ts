@@ -1,14 +1,37 @@
 import { cpus, tmpdir } from "node:os";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderMedia, selectComposition } from "@remotion/renderer";
-import { readAssetBytes, storeAssetFile } from "@/lib/assets/storage";
+import {
+  addBundleToSandbox,
+  createSandbox,
+  renderMediaOnVercel,
+} from "@remotion/vercel";
+import {
+  isR2Configured,
+  readAssetBytes,
+  runFfmpeg,
+  storeAssetFile,
+  videoHasAudibleAudio,
+} from "@/lib/assets/storage";
 import { createAsset, updateCreative } from "@/lib/db";
 import { renderAdImage, type AdFormat } from "@/lib/creative/render";
-import { REEL_FPS } from "../../remotion/config";
+import {
+  getRenderedAudioMode,
+  isElevenLabsConfigured,
+  resolveLicensedMusicPath,
+  synthesizeSoundEffects,
+  synthesizeVoiceover,
+  type SoundEffectCue,
+} from "@/lib/creative/audio";
+import {
+  REEL_DURATION_IN_FRAMES,
+  REEL_FPS,
+} from "../../remotion/config";
 import type { ReelProps, ReelScene } from "../../remotion/types";
 import type { AdStyle, Asset, Campaign, Creative } from "@/lib/types";
+import sharp from "sharp";
 
 export type VideoFormat = "story" | "landscape";
 
@@ -31,50 +54,54 @@ function parseScript(script: string | undefined): string[] {
 function extractScenes(creative: Creative, campaign: Campaign): ReelScene[] {
   const payload = creative.payload;
   const script = parseScript(payload.script);
-  const firstCaption = script[0];
-  const secondCaption = script[1];
-  const thirdCaption = script[2];
-  const finalCaption = script[3];
-  const hook = (
-    payload.tease ||
-    payload.hook ||
-    firstCaption ||
-    campaign.product_name
-  ).trim();
-  const reveal = (
-    payload.reveal ||
-    payload.on_screen_text?.[0] ||
-    secondCaption ||
-    payload.caption.split(/[.!?\n]/)[0] ||
-    `Meet ${campaign.product_name}`
-  ).trim();
-  const detail = (
-    payload.on_screen_text?.[1] ||
-    campaign.offer ||
-    payload.why_it_works ||
-    thirdCaption ||
-    "Built to notice in person"
-  ).trim();
-  const payoff = (
-    payload.payoff ||
-    payload.cta ||
-    finalCaption ||
-    `Try ${campaign.product_name}`
-  ).trim();
-  const accent = payload.accent_callout?.trim();
-  const offer = campaign.offer?.trim();
-
-  return [
-    { headline: hook, caption: firstCaption || hook, accent: accent || offer || undefined },
-    { headline: reveal, caption: secondCaption || reveal },
-    { headline: detail, caption: thirdCaption || detail, accent: offer || undefined },
-    {
-      headline: payoff,
-      caption: finalCaption || payoff,
-      accent: (payload.cta || "SAVE THIS").toUpperCase().slice(0, 28),
-      closing: true,
-    },
+  const plans = payload.scene_plan?.slice(0, 4) ?? [];
+  const fallbackHeadlines = [
+    payload.tease || payload.hook || script[0] || campaign.product_name,
+    payload.reveal || payload.on_screen_text?.[0] || script[1] || campaign.product_name,
+    payload.on_screen_text?.[1] || payload.accent_callout || script[2] || campaign.product_name,
+    payload.payoff || payload.cta || script[3] || `Discover ${campaign.product_name}`,
   ];
+
+  return Array.from({ length: 4 }, (_, index) => {
+    const plan = plans[index];
+    const headline = plan?.overlay?.trim() || fallbackHeadlines[index];
+    return {
+      headline,
+      caption: plan?.voiceover?.trim() || script[index] || headline,
+      shot: plan?.shot?.trim() || ["Hero product shot", "Close product detail", "Product in context", "Branded end card"][index],
+      action: plan?.action?.trim() || "Hold on the product",
+      edit: plan?.edit?.trim() || "Clean cut",
+      accent: index === 3 ? payload.cta?.trim().toUpperCase().slice(0, 28) : undefined,
+      closing: index === 3,
+    };
+  });
+}
+
+function soundEffectCues(creative: Creative): SoundEffectCue[] {
+  const plans = creative.payload.scene_plan?.slice(0, 4) ?? [];
+  if (!plans.length) {
+    return [
+      { startSec: 0.2, description: "A light airy opening whoosh ending in a soft tactile click" },
+      { startSec: 4.9, description: "A restrained warm reveal accent with a soft low thump and delicate bright detail" },
+      { startSec: 9.5, description: "A short polished closing chime, warm and subtle, not a notification sound" },
+    ];
+  }
+  const selectedIndexes = Array.from(
+    new Set([0, Math.ceil((plans.length - 1) / 2), plans.length - 1])
+  ).slice(0, 3);
+  const defaultDescriptions = [
+    "A light airy whoosh that opens cleanly, with a soft tactile click at the end",
+    "A restrained warm reveal accent, a soft low thump with a delicate bright detail",
+    "A short polished closing chime, warm and subtle, not a notification sound",
+  ];
+  return selectedIndexes.map((index, cueIndex) => {
+    const plan = plans[index];
+    const startSec = Number(plan.start_sec);
+    return {
+      startSec: Number.isFinite(startSec) ? Math.max(0, startSec) : index * 3.1,
+      description: plan.audio_direction?.trim() || defaultDescriptions[cueIndex],
+    };
+  });
 }
 
 function assetUrl(asset: Asset, origin: string): string {
@@ -88,9 +115,107 @@ function compositionId(creative: Creative, format: VideoFormat): string {
   return "YouTubeShort";
 }
 
+async function toRenderImageDataUrl(
+  buffer: Buffer,
+  resize = false
+): Promise<string> {
+  let image = sharp(buffer).rotate();
+  if (resize) {
+    image = image.resize({
+      width: 1080,
+      height: 1920,
+      fit: "inside",
+      withoutEnlargement: true,
+    });
+  }
+  const jpeg = await image.jpeg({ quality: 85 }).toBuffer();
+  return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+}
+
+function voiceoverText(creative: Creative): string {
+  const explicit = creative.payload.voiceover?.trim();
+  if (explicit) return explicit;
+  const sceneLines = creative.payload.scene_plan
+    ?.map((scene) => scene.voiceover?.trim())
+    .filter((line): line is string => Boolean(line));
+  if (sceneLines?.length) return sceneLines.join(" ");
+  return parseScript(creative.payload.script).join(" ");
+}
+
+async function mixAudioTracks(options: {
+  videoPath: string;
+  outputPath: string;
+  durationSec: number;
+  sourceAudio: boolean;
+  voiceoverPath: string | null;
+  musicPath: string | null;
+  soundEffects: Array<{ path: string; startSec: number }>;
+}): Promise<void> {
+  const args = ["-y", "-i", options.videoPath];
+  const filters: string[] = [];
+  const mixLabels: string[] = [];
+  let nextInput = 1;
+
+  if (options.sourceAudio) {
+    filters.push("[0:a:0]volume=0.45[source]");
+    mixLabels.push("[source]");
+  }
+  if (options.voiceoverPath) {
+    args.push("-i", options.voiceoverPath);
+    filters.push(`[${nextInput}:a:0]volume=1.0[voice]`);
+    mixLabels.push("[voice]");
+    nextInput += 1;
+  }
+  if (options.musicPath) {
+    args.push("-stream_loop", "-1", "-i", options.musicPath);
+    filters.push(`[${nextInput}:a:0]volume=0.10[music]`);
+    mixLabels.push("[music]");
+    nextInput += 1;
+  }
+  options.soundEffects.forEach((effect, index) => {
+    args.push("-i", effect.path);
+    const label = `effect${index}`;
+    const delayMs = Math.round(effect.startSec * 1000);
+    filters.push(
+      `[${nextInput}:a:0]adelay=${delayMs}:all=1,volume=0.32[${label}]`
+    );
+    mixLabels.push(`[${label}]`);
+    nextInput += 1;
+  });
+
+  const duration = options.durationSec.toFixed(3);
+  const mixer =
+    mixLabels.length === 1
+      ? `${mixLabels[0]}anull`
+      : `${mixLabels.join("")}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=2`;
+  filters.push(
+    `${mixer},apad,atrim=duration=${duration},alimiter=limit=0.95[aout]`
+  );
+  args.push(
+    "-filter_complex",
+    filters.join(";"),
+    "-map",
+    "0:v:0",
+    "-map",
+    "[aout]",
+    "-c:v",
+    "copy",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-t",
+    duration,
+    "-movflags",
+    "+faststart",
+    options.outputPath
+  );
+  await runFfmpeg(args);
+}
+
 /**
  * Renders a platform-ready Remotion reel from the AI script and product asset,
- * then stores the MP4 through the same asset storage path as other creatives.
+ * mixes configured audio, then stores the MP4 through the shared asset path.
  */
 export async function renderCreativeReel(
   creative: Creative,
@@ -100,6 +225,12 @@ export async function renderCreativeReel(
 ): Promise<{ creative: Creative; videoAsset: Asset; durationSec: number }> {
   const format: VideoFormat =
     options.format ?? (creative.platform === "youtube" ? "landscape" : "story");
+  const useVercelSandbox = Boolean(process.env.VERCEL);
+  if (useVercelSandbox && !isR2Configured()) {
+    throw new Error(
+      "Vercel Remotion rendering requires Cloudflare R2. Configure R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY."
+    );
+  }
   if (!existsSync(join(REMOTION_BUNDLE_DIR, "index.html"))) {
     throw new Error(
       "The Remotion reel bundle is missing. Run `npm run remotion:bundle` and restart the app."
@@ -118,15 +249,19 @@ export async function renderCreativeReel(
       format: format as AdFormat,
       style: options.style,
     });
-    const adCardSrc = `data:image/png;base64,${adFrame.buffer.toString("base64")}`;
+    const adCardSrc = useVercelSandbox
+      ? await toRenderImageDataUrl(adFrame.buffer)
+      : `data:image/png;base64,${adFrame.buffer.toString("base64")}`;
     const productImage =
       productAsset?.kind === "image" ? await readAssetBytes(productAsset) : null;
-    const productSrc =
-      productAsset?.kind === "image" && productImage
-        ? `data:${productAsset.mime_type};base64,${productImage.toString("base64")}`
-        : productAsset
-          ? assetUrl(productAsset, origin)
-          : adCardSrc;
+    let productSrc: string;
+    if (productAsset?.kind === "image" && productImage) {
+      productSrc = useVercelSandbox
+        ? await toRenderImageDataUrl(productImage, true)
+        : `data:${productAsset.mime_type};base64,${productImage.toString("base64")}`;
+    } else {
+      productSrc = productAsset ? assetUrl(productAsset, origin) : adCardSrc;
+    }
     const inputProps: ReelProps = {
       brandName: campaign.product_name,
       platform: creative.platform,
@@ -138,31 +273,109 @@ export async function renderCreativeReel(
       cta: creative.payload.cta || "Discover it",
       scenes: extractScenes(creative, campaign),
     };
-    const serveUrl = REMOTION_BUNDLE_DIR;
     const id = compositionId(creative, format);
-    const composition = await selectComposition({
-      serveUrl,
-      id,
-      inputProps,
-    });
     const outputPath = join(workDir, `reel-${creative.id}-${format}.mp4`);
+    let mp4Buffer: Buffer;
+    let width = format === "landscape" ? 1280 : 1080;
+    let height = format === "landscape" ? 720 : 1920;
+    let durationSec = REEL_DURATION_IN_FRAMES / REEL_FPS;
 
-    await renderMedia({
-      composition,
-      serveUrl,
-      codec: "h264",
-      audioCodec: "aac",
-      pixelFormat: "yuv420p",
-      crf: 20,
-      concurrency: Math.min(4, Math.max(1, cpus().length)),
-      enforceAudioTrack: true,
-      logLevel: "error",
-      timeoutInMilliseconds: 120_000,
-      outputLocation: outputPath,
-      inputProps,
+    if (useVercelSandbox) {
+      const sandbox = await createSandbox({ timeoutInMilliseconds: 300_000 });
+      try {
+        await addBundleToSandbox({ sandbox, bundleDir: REMOTION_BUNDLE_DIR });
+        const { sandboxFilePath } = await renderMediaOnVercel({
+          sandbox,
+          compositionId: id,
+          inputProps,
+          codec: "h264",
+          audioCodec: "aac",
+          pixelFormat: "yuv420p",
+          crf: 20,
+          concurrency: 4,
+          enforceAudioTrack: true,
+          logLevel: "error",
+          timeoutInMilliseconds: 120_000,
+          outputFile: "/tmp/roam-reel.mp4",
+          licenseKey: process.env.REMOTION_LICENSE_KEY,
+        });
+        mp4Buffer = await sandbox.fs.readFile(sandboxFilePath);
+      } finally {
+        await sandbox.stop();
+      }
+    } else {
+      const composition = await selectComposition({
+        serveUrl: REMOTION_BUNDLE_DIR,
+        id,
+        inputProps,
+      });
+      await renderMedia({
+        composition,
+        serveUrl: REMOTION_BUNDLE_DIR,
+        codec: "h264",
+        audioCodec: "aac",
+        pixelFormat: "yuv420p",
+        crf: 20,
+        concurrency: Math.min(4, Math.max(1, cpus().length)),
+        enforceAudioTrack: true,
+        logLevel: "error",
+        timeoutInMilliseconds: 120_000,
+        outputLocation: outputPath,
+        inputProps,
+      });
+      mp4Buffer = await readFile(outputPath);
+      width = composition.width;
+      height = composition.height;
+      durationSec = composition.durationInFrames / REEL_FPS;
+    }
+
+    await writeFile(outputPath, mp4Buffer);
+    const sourceAudio =
+      productAsset?.kind === "video"
+        ? await videoHasAudibleAudio(outputPath)
+        : false;
+    const cues = soundEffectCues(creative);
+    const [musicPath, voiceoverAudio, soundEffectAudio] = await Promise.all([
+      resolveLicensedMusicPath(),
+      isElevenLabsConfigured()
+        ? synthesizeVoiceover(voiceoverText(creative))
+        : Promise.resolve(null),
+      synthesizeSoundEffects(cues),
+    ]);
+    const voiceoverPath = voiceoverAudio
+      ? join(workDir, "voiceover.mp3")
+      : null;
+    if (voiceoverAudio && voiceoverPath) {
+      await writeFile(voiceoverPath, voiceoverAudio);
+    }
+    const soundEffects = await Promise.all(
+      soundEffectAudio.map(async (audio, index) => {
+        const path = join(workDir, `sound-effect-${index}.mp3`);
+        await writeFile(path, audio);
+        return { path, startSec: cues[index].startSec + 0.15 };
+      })
+    );
+
+    const audioMode = getRenderedAudioMode({
+      sourceAudio,
+      voiceover: Boolean(voiceoverAudio),
+      music: Boolean(musicPath),
+      soundEffects: soundEffects.length > 0,
     });
+    if (voiceoverPath || musicPath || soundEffects.length > 0) {
+      const mixedPath = join(workDir, `reel-${creative.id}-${format}-audio.mp4`);
+      await mixAudioTracks({
+        videoPath: outputPath,
+        outputPath: mixedPath,
+        durationSec,
+        sourceAudio,
+        voiceoverPath,
+        musicPath,
+        soundEffects,
+      });
+      mp4Buffer = await readFile(mixedPath);
+    }
 
-    const mp4Buffer = await readFile(outputPath);
     const assetId = crypto.randomUUID();
     const filename = `reel-${creative.id}-${format}.mp4`;
     const stored = await storeAssetFile({
@@ -171,6 +384,7 @@ export async function renderCreativeReel(
       filename,
       mimeType: "video/mp4",
       kind: "video",
+      requireR2: useVercelSandbox,
     });
     const videoAsset = await createAsset({
       id: assetId,
@@ -179,15 +393,13 @@ export async function renderCreativeReel(
       filename,
       mime_type: "video/mp4",
       bytes: mp4Buffer.length,
-      width: composition.width,
-      height: composition.height,
+      width,
+      height,
       storage_path: stored.storage_path,
       public_url: stored.public_url,
       provider: stored.provider,
     });
-    const durationSec = composition.durationInFrames / REEL_FPS;
     const payload = { ...creative.payload };
-    delete payload.rendered_audio_mode;
     delete payload.production_qa;
     const updated = await updateCreative(creative.id, {
       payload: {
@@ -196,6 +408,7 @@ export async function renderCreativeReel(
         rendered_video_url: videoAsset.public_url,
         rendered_video_format: format,
         rendered_video_duration: durationSec,
+        rendered_audio_mode: audioMode,
       },
     });
 

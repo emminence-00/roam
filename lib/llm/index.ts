@@ -15,6 +15,7 @@ import {
 } from "./config";
 import type { ResolvedModelConfig } from "./config";
 import { anthropicComplete } from "./providers/anthropic";
+import { geminiComplete } from "./providers/gemini";
 import { nvidiaCompatibleComplete, nvidiaComplete } from "./providers/nvidia";
 import type { LlmRequest, LlmTurn } from "./types";
 
@@ -40,6 +41,8 @@ async function runModel(model: string, request: LlmRequest): Promise<LlmTurn> {
   switch (providerForModel(model)) {
     case "anthropic":
       return anthropicComplete(request, model);
+    case "gemini":
+      return geminiComplete(request, model);
     case "nvidia":
       return nvidiaComplete(request, model);
     case "openai-compatible":

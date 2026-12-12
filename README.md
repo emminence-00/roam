@@ -65,8 +65,9 @@ the product.
 
 ## Video Audio (Optional)
 
-Rendered videos can include AI narration through ElevenLabs. Add these values to
-`.env.local` (or your deployment environment) and restart the server:
+Rendered videos can include AI narration and timed sound effects through
+ElevenLabs. Add these values to `.env.local` (or your deployment environment)
+and restart the server:
 
 ```env
 ELEVENLABS_API_KEY=...
@@ -77,49 +78,78 @@ ELEVENLABS_MODEL_ID=eleven_multilingual_v2
 ROAM_MUSIC_BED_PATH=/absolute/path/to/licensed-music.mp3
 ```
 
-Roam uses the creative's explicit voiceover, scene voiceover lines, or script in
-that order. Narration duration is measured and the scene timeline can expand to
-avoid cutting off a normally paced voiceover (within the platform runtime cap).
-When a source video has audio, it is mixed quietly under narration. An optional
-local music bed is mixed underneath at a low level. Supply only music you own or
-are licensed to use; Roam does not fetch copyrighted tracks.
+When both the ElevenLabs API key and voice ID are configured, Roam synthesizes
+the creative's explicit voiceover, scene voiceover lines, or script (in that
+order). With the API key configured, each render can also generate up to three
+short sound effects from storyboard cues; these provider requests may incur
+usage charges. Uploaded video audio is mixed beneath the narration and effects.
+If `ROAM_MUSIC_BED_PATH` points to a local, non-empty audio file, Roam loops and
+mixes that file at a low level. Supply only music you own or are licensed to
+use; Roam does not download tracks from music discovery.
 
-The video producer cuts supplied source footage into scene-sized segments,
-composites timed overlays, and exports platform dimensions. A technical
-export check verifies the video stream, dimensions, runtime, audio stream and
-measured audio level. This is an export check, not an AI judgement of whether
-the video is entertaining or likely to go viral. The renderer still does not
-generate new actors, locations, B-roll, sound effects, or beat-synchronized
-editing from scratch.
+The creative card reports the resulting audio mode (voiceover, source audio,
+music, sound effects, combinations, or silent). Remotion uses the four-beat
+storyboard, shot/action/edit directions, varied image framing, title reveals,
+captions, and transitions. With local editing, it animates supplied footage or
+stills; it does not invent actors, locations, or missing product demonstrations.
+The linked Remotion template repositories are references; their source code is
+not bundled or copied into Roam.
+
+For Vercel, put a licensed music file inside `public/audio/` and set
+`ROAM_MUSIC_BED_PATH` to its project-relative path, for example
+`public/audio/licensed-bed.mp3`. The video route traces that directory into its
+deployment bundle.
+
+### Remotion rendering on Vercel
+
+On Vercel, the video route renders in a Remotion Vercel Sandbox and stores the
+result in Cloudflare R2. Add `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, and
+`R2_SECRET_ACCESS_KEY` to the Vercel project's Environment Variables for every
+deployment environment you use. `R2_PUBLIC_BASE_URL` is optional; without it,
+Roam serves assets through its own `/api/assets/file/...` route. The render
+function is configured for a 300-second timeout, so the Vercel plan must allow
+that duration. The Vercel Sandbox SDK uses Vercel OIDC authentication when it
+runs in a deployment; do not add a static Vercel token to the app's environment.
+Use Node.js 22.19 or newer for the Vercel runtime.
+
+The local Remotion path still uses the local browser and FFmpeg. For commercial
+cloud rendering, follow Remotion's licensing terms; `REMOTION_LICENSE_KEY` can
+be set in the server environment when required.
 
 ## Models & Providers
 
-Roam uses a single, provider-neutral layer (`lib/llm/`) to talk to three kinds
+Roam uses a single, provider-neutral layer (`lib/llm/`) to talk to four kinds
 of models:
 
 | Provider | Endpoint | Key | Notes |
 | :--- | :--- | :--- | :--- |
-| **NVIDIA NIM** (Default) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | OpenAI-compatible chat completions, JSON mode and vision. |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta` | `GEMINI_API_KEY` | Text/JSON generation and image input. NVIDIA NIM is used as the automatic fallback when configured. |
+| **NVIDIA NIM** | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | OpenAI-compatible chat completions, JSON mode and vision. |
 | **Anthropic** | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | Messages API. |
 | **OpenAI-compatible** | `OPENAI_COMPATIBLE_BASE_URL` | `OPENAI_COMPATIBLE_API_KEY` | For vLLM, Ollama, LM Studio, etc. |
 
 Roam uses three roles: **Copy** (writes the ads), **JSON** (strict JSON calls
 for creative briefs) and **Vision** (reads your product media).
 
-*Resolution Order:* `settings.model_config` (from Settings) &rarr; environment
-variables &rarr; auto-detected defaults.
+*Resolution Order:* Explicit `LLM_PROVIDER` / provider model environment
+variables &rarr; saved `settings.model_config` &rarr; auto-detected defaults.
+When Gemini is selected, configured NVIDIA models are the only automatic
+fallbacks.
 
 ```env
-# NVIDIA NIM (default)
+# Google Gemini (primary)
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-4-hydrogen
+LLM_PROVIDER=gemini
+
+# NVIDIA NIM fallback
 NVIDIA_API_KEY=nvapi-...
 NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
-NVIDIA_VISION_MODEL=moonshotai/kimi-k3.1-pro
 
 # Anthropic (alternative)
 ANTHROPIC_API_KEY=sk-ant-...
 
-# Provider selection (nvidia | anthropic | openai-compatible)
-LLM_PROVIDER=nvidia
+# Provider choices: gemini | nvidia | anthropic | openai-compatible
 ```
 
 `GET /api/models` shows the full catalog, effective configuration, and which
@@ -133,7 +163,10 @@ without touching code.
 Create `.env.local` in the project root (see `.env.example`):
 
 ```env
-# LLM provider (NVIDIA NIM by default)
+# Gemini primary with NVIDIA fallback
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-4-hydrogen
+LLM_PROVIDER=gemini
 NVIDIA_API_KEY=nvapi-...
 
 # Self-hosted publishing (OAuth apps you own)
@@ -147,6 +180,11 @@ INSTAGRAM_UNIFIED_GRAPH_VERSION=v27.0
 # Legacy Instagram Login credentials (used only when no config ID is set).
 INSTAGRAM_APP_ID=...
 INSTAGRAM_APP_SECRET=...
+# Optional unofficial Instagram login uploader (takes precedence over Meta OAuth)
+INSTAGRAM_PUBLISHER_USERNAME=...
+INSTAGRAM_PUBLISHER_PASSWORD=...
+# Optional persistent directory for its session cookies
+# INSTAGRAM_PUBLISHER_COOKIE_DIR=/secure/persistent/path
 # Verify token for Meta's webhook callback check (Settings -> Platforms shows the URL)
 INSTAGRAM_WEBHOOK_VERIFY_TOKEN=...
 TIKTOK_CLIENT_KEY=...
@@ -158,11 +196,16 @@ GOOGLE_CLIENT_SECRET=...
 SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 
-# Cloudflare R2 (uploaded photos & footage)
+# Cloudflare R2 (assets and Vercel-rendered videos)
 R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
 R2_BUCKET=roam
 R2_ACCESS_KEY_ID=...
 R2_SECRET_ACCESS_KEY=...
+# Optional public domain for R2 objects
+# R2_PUBLIC_BASE_URL=https://cdn.example.com
+
+# Optional Remotion cloud-rendering license
+# REMOTION_LICENSE_KEY=...
 
 # Inngest (cron for publisher, analyst and variant writer)
 INNGEST_EVENT_KEY=your_inngest_event_key
@@ -182,13 +225,28 @@ Instagram, TikTok and YouTube OAuth apps, or read
 For Instagram Unified Login, register the exact redirect URI shown in Settings
 &rarr; Platforms, including `/api/platforms/callback`, in the Meta configuration.
 
+If both `INSTAGRAM_PUBLISHER_USERNAME` and `INSTAGRAM_PUBLISHER_PASSWORD` are
+set on the server, Instagram uploads use the version-pinned
+[`instagram-publisher`](https://github.com/yuvraj108c/instagram-publisher)
+package instead of Meta OAuth. Keep these values in server-side environment
+secrets only; never put them in browser code or chat. The package uses
+Instagram's unofficial login endpoints and stores session cookies in
+`data/instagram-publisher/` by default (or `/tmp` on Vercel); set
+`INSTAGRAM_PUBLISHER_COOKIE_DIR` to a private persistent directory if needed.
+This method can trigger login challenges or account restrictions, and the
+package has legacy dependencies with known npm audit advisories. Posts created
+this way do not have Meta Graph media IDs, so Meta Insights cannot retrieve
+their metrics. Unset both variables to return to the official Meta OAuth
+publisher.
+
 ### Platform support
 
-Roam currently supports official OAuth connections, publishing and analytics
-for Instagram professional accounts, TikTok, and YouTube channels. It does not
-use account passwords. Threads, Facebook Pages, Pinterest and other platforms
-are not implemented yet; each needs its own official API adapter, OAuth scopes
-and provider-side app permissions.
+Roam supports official OAuth connections, publishing and analytics for
+Instagram professional accounts, TikTok, and YouTube channels. The optional
+unofficial Instagram publisher uses server-side username/password environment
+variables; the official OAuth path does not. Threads, Facebook Pages, Pinterest
+and other platforms are not implemented yet; each needs its own official API
+adapter, OAuth scopes and provider-side app permissions.
 
 ***
 

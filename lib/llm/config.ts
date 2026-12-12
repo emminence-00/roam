@@ -20,7 +20,12 @@ export function invalidateModelConfigCache(): void {
 }
 
 function isProviderId(value: unknown): value is LlmProviderId {
-  return value === "nvidia" || value === "anthropic" || value === "openai-compatible";
+  return (
+    value === "nvidia" ||
+    value === "anthropic" ||
+    value === "gemini" ||
+    value === "openai-compatible"
+  );
 }
 
 function envProvider(): LlmProviderId | null {
@@ -30,6 +35,7 @@ function envProvider(): LlmProviderId | null {
 
 /** Pick a provider from the keys that are actually present in the environment. */
 function detectProvider(): LlmProviderId {
+  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
   if (process.env.NVIDIA_API_KEY?.trim()) return "nvidia";
   if (process.env.ANTHROPIC_API_KEY?.trim()) return "anthropic";
   if (process.env.OPENAI_COMPATIBLE_API_KEY?.trim()) return "openai-compatible";
@@ -38,6 +44,7 @@ function detectProvider(): LlmProviderId {
 
 function configuredEnvProvider(): LlmProviderId | null {
   return envProvider() ?? (
+    process.env.GEMINI_API_KEY?.trim() ? "gemini" :
     process.env.NVIDIA_API_KEY?.trim() ? "nvidia" :
     process.env.ANTHROPIC_API_KEY?.trim() ? "anthropic" :
     process.env.OPENAI_COMPATIBLE_API_KEY?.trim() ? "openai-compatible" : null
@@ -52,6 +59,10 @@ function envModel(provider: LlmProviderId, role: "agent" | "vision"): string | u
   if (provider === "anthropic") {
     if (role === "vision") return process.env.ANTHROPIC_VISION_MODEL?.trim() || undefined;
     return process.env.ANTHROPIC_MODEL?.trim() || undefined;
+  }
+  if (provider === "gemini") {
+    if (role === "vision") return process.env.GEMINI_VISION_MODEL?.trim() || undefined;
+    return process.env.GEMINI_MODEL?.trim() || undefined;
   }
   if (role === "vision") return process.env.OPENAI_COMPATIBLE_VISION_MODEL?.trim() || undefined;
   return process.env.OPENAI_COMPATIBLE_MODEL?.trim() || undefined;
@@ -104,9 +115,32 @@ export async function resolveModelConfig(): Promise<ResolvedModelConfig> {
         ? defaults.visionModel
         : storedVisionModel || defaults.visionModel);
 
-  const fallbackModels = Array.isArray(stored?.fallback_models)
-    ? stored.fallback_models.map((m) => String(m).trim()).filter(Boolean).slice(0, 4)
+  const storedFallbacks = Array.isArray(stored?.fallback_models)
+    ? stored.fallback_models.map((m) => String(m).trim()).filter(Boolean)
     : [];
+  // When a second provider has a key in the environment, use it as an automatic
+  // fallback so one flaky hosted model (common with free NIM tiers) does not
+  // take down vision or JSON generation.
+  const autoFallbacks: string[] = [];
+  if (provider === "gemini" && process.env.NVIDIA_API_KEY?.trim()) {
+    autoFallbacks.push(
+      process.env.NVIDIA_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.agentModel,
+      process.env.NVIDIA_VISION_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.visionModel
+    );
+  } else if (
+    provider !== "anthropic" &&
+    provider !== "gemini" &&
+    process.env.ANTHROPIC_API_KEY?.trim()
+  ) {
+    autoFallbacks.push(PROVIDER_DEFAULTS.anthropic.agentModel);
+  }
+  if (provider === "anthropic" && process.env.NVIDIA_API_KEY?.trim()) {
+    autoFallbacks.push(PROVIDER_DEFAULTS.nvidia.visionModel, PROVIDER_DEFAULTS.nvidia.agentModel);
+  }
+  const fallbackModels =
+    provider === "gemini"
+      ? [...new Set(autoFallbacks)].slice(0, 4)
+      : [...new Set([...storedFallbacks, ...autoFallbacks])].slice(0, 4);
 
   const config: ResolvedModelConfig = {
     provider,
@@ -135,6 +169,12 @@ export interface ProviderStatus {
 /** Which providers are ready to use. Never exposes key material. */
 export function getProviderStatus(): ProviderStatus[] {
   return [
+    {
+      provider: "gemini",
+      configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      envVar: "GEMINI_API_KEY",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    },
     {
       provider: "nvidia",
       configured: Boolean(process.env.NVIDIA_API_KEY),

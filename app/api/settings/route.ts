@@ -11,7 +11,12 @@ import type {
   YouTubePrivacyStatus,
 } from "@/lib/types";
 
-const PROVIDERS: LlmProviderId[] = ["nvidia", "anthropic", "openai-compatible"];
+const PROVIDERS: LlmProviderId[] = [
+  "nvidia",
+  "anthropic",
+  "gemini",
+  "openai-compatible",
+];
 const PLATFORMS: SocialPlatform[] = ["instagram", "tiktok", "youtube"];
 const TIKTOK_PRIVACY: TikTokPrivacyLevel[] = [
   "PUBLIC_TO_EVERYONE",

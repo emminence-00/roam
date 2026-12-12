@@ -208,13 +208,13 @@ export async function generateNextVariant(
   const connectedPlatforms = connections
     .filter((connection) => connection.metadata?.reauth_required !== true)
     .map((connection) => connection.platform);
-  const platform = chooseTargetPlatform(existing, report, connectedPlatforms);
-  if (!platform) {
-    return {
-      creative: null,
-      reason: "Connect at least one Instagram, TikTok or YouTube account before the autonomous agent creates a publish-ready challenger.",
-    };
-  }
+  const connectedTarget = chooseTargetPlatform(existing, report, connectedPlatforms);
+  // Without a connected account the agent still drafts (Instagram by default)
+  // so the loop is usable while OAuth is being set up. Drafts wait for approval.
+  const platform: SocialPlatform = connectedTarget ?? "instagram";
+  const noConnectionNote = connectedTarget
+    ? ""
+    : " No account is connected yet, so this is an Instagram draft; connect an account in Settings > Platforms to publish it.";
   const nextFramework = chooseChallengerFramework(existing);
   const nextFormat = chooseChallengerFormat(existing, report);
 
@@ -280,14 +280,17 @@ export async function generateNextVariant(
   );
 
   // Autonomous posts are organic-first, so the challenger ships as a reel too.
+  let reelError: string | null = null;
   try {
     const reel = await renderCreativeReel(rendered, campaign, productAsset, {
       format: rendered.platform === "youtube" ? "landscape" : "story",
       style: rendered.payload.visual_style,
     });
     rendered = reel.creative;
-  } catch {
-    // Keep the still image usable if Remotion rendering fails.
+  } catch (error) {
+    // Keep the still image usable, but never hide why the video is missing.
+    reelError = error instanceof Error ? error.message : "Reel rendering failed.";
+    console.error("[agent] reel render failed:", reelError);
   }
 
   // Keep the vision notes & framework attribution on the draft so the canvas explains the angle.
@@ -302,6 +305,6 @@ export async function generateNextVariant(
 
   return {
     creative: withNotes,
-    reason: `New ${platform} ${nextFormat} challenger (${nextFramework}) selected using normalized performance, under-tested formats${trendContext.length ? `, and ${trendContext.length} trend research sources` : ""}.`,
+    reason: `New ${platform} ${nextFormat} challenger (${nextFramework}) selected using normalized performance, under-tested formats${trendContext.length ? `, and ${trendContext.length} trend research sources` : ""}.${noConnectionNote}${reelError ? ` Video was not rendered, so this is an image-only draft: ${reelError}` : ""}`,
   };
 }

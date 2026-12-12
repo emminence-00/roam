@@ -68,6 +68,7 @@ async function decideRequestIntent(
         ? "An active campaign exists, so clear instructions about changing or creating its ads are production."
         : "No active campaign is selected; if the request lacks a clear product or marketing task, respond conversationally and ask a useful follow-up.",
       "For conversation, address the actual message briefly. Avoid generic 'How can I help?' filler; for a greeting, introduce one relevant Roam capability and ask one specific follow-up. Do not claim work was done or use a fixed response template.",
+      "Use concise Markdown with clear paragraphs, headings, or bullets when they improve readability. If the user supplies a numerical category breakdown, preserve it in a two-column Markdown table; never invent metrics.",
       'Return one JSON object: {"intent":"conversation"|"production","reply":"natural response for conversation"}',
     ].join(" "),
     userPrompt: JSON.stringify({ message: instruction }),
@@ -126,16 +127,41 @@ function productNameAnswerFrom(instruction: string): string | null {
 }
 
 function isQuestionnaireResponse(instruction: string): boolean {
-  return /(?:^|\n)\s*(?:What is the product or brand name|Who is the target audience|What is the main offer or campaign goal|Which platforms should we target)\?/im.test(
+  return /(?:^|\n)\s*(?:What is the product or brand name|Who is the target audience|What is the main offer or campaign goal|Which platforms should we target|What should this video focus on or what question should it answer|Which platform should it be made for)\?/im.test(
     instruction
   );
+}
+
+function answerForQuestion(instruction: string, prompt: string): string {
+  const line = instruction
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.toLowerCase().startsWith(prompt.toLowerCase()));
+  return line?.slice(prompt.length).trim() ?? "";
+}
+
+function videoIntakeAnswers(
+  instruction: string | undefined
+): { focus: string; platform: SocialPlatform } | null {
+  if (!instruction) return null;
+  const focus = answerForQuestion(
+    instruction,
+    "What should this video focus on or what question should it answer?"
+  );
+  const platformAnswer = answerForQuestion(
+    instruction,
+    "Which platform should it be made for?"
+  );
+  const platform = platformAnswer.match(/^(instagram|tiktok|youtube)\b/i)?.[1]?.toLowerCase();
+  if (!focus || !platform) return null;
+  return { focus, platform: platform as SocialPlatform };
 }
 
 /**
  * Chooses where the ad should run.
  *
- * The user does not pick platforms: photos go to Instagram and TikTok,
- * footage also goes to YouTube because YouTube only accepts video.
+ * When the user requests one video, the pipeline asks them to pick its
+ * platform. For image-ad batches, retain the automatic platform selection.
  */
 function choosePlatforms(assetKind: "image" | "video" | null): SocialPlatform[] {
   if (assetKind === "video") return ["instagram", "tiktok", "youtube"];
@@ -445,6 +471,48 @@ export async function POST(req: Request) {
           );
         }
 
+        const wantsReelVideo =
+          /\b(reel|video|short|shorts|tiktok|mp4)\b/i.test(
+            body.instruction ?? ""
+          );
+        const hasVideoFootage = assets.some((item) => item.kind === "video");
+        const isVideoRequest = hasVideoFootage || wantsReelVideo;
+        const videoAnswers = videoIntakeAnswers(body.instruction);
+        if (isVideoRequest && !videoAnswers) {
+          send({
+            type: "block",
+            messageId,
+            block: {
+              kind: "questions",
+              intro: "I’ll make exactly one video. Tell me what it should focus on so the title is clear and relevant, and choose one platform.",
+              questions: [
+                {
+                  id: "video_focus",
+                  prompt: "What should this video focus on or what question should it answer?",
+                  options: [
+                    "Show how the product works",
+                    "Explain a specific benefit",
+                    "Answer a customer question",
+                  ],
+                  required: true,
+                  allowCustom: true,
+                  customPlaceholder: "Describe the story or question...",
+                },
+                {
+                  id: "video_platform",
+                  prompt: "Which platform should it be made for?",
+                  options: ["Instagram", "TikTok", "YouTube"],
+                  required: true,
+                },
+              ],
+              submitLabel: "Create One Video",
+            },
+          });
+          send({ type: "done", messageId });
+          controller.close();
+          return;
+        }
+
         /* ------------------------------------------------------ 3. write copy */
         pushStep(
           "copy",
@@ -453,16 +521,10 @@ export async function POST(req: Request) {
           "running"
         );
 
-        const wantsReelVideo =
-          /\b(reel|video|short|shorts|tiktok|mp4)\b/i.test(
-            body.instruction ?? ""
-          );
-        const hasVideoFootage = assets.some((item) => item.kind === "video");
-        const platforms =
-          hasVideoFootage || wantsReelVideo
-            ? (["instagram", "tiktok", "youtube"] as SocialPlatform[])
-            : choosePlatforms(asset?.kind ?? null);
-        const variants = 2;
+        const platforms = videoAnswers
+          ? [videoAnswers.platform]
+          : choosePlatforms(asset?.kind ?? null);
+        const variants = videoAnswers ? 1 : 2;
         let trendContext: NonNullable<Parameters<typeof generateCreatives>[0]["trendContext"]> = [];
         let trendBrief = "";
         let marketBrief = "";
@@ -548,7 +610,13 @@ export async function POST(req: Request) {
           asset,
           platforms,
           variantsPerPlatform: variants,
-          extraNotes: [enrichedInstruction || body.instruction, trendBrief, marketBrief].filter(Boolean).join("\n\n"),
+          extraNotes: [
+            videoAnswers
+              ? `Create one video for ${videoAnswers.platform}. Focus: ${videoAnswers.focus}.`
+              : enrichedInstruction || body.instruction,
+            trendBrief,
+            marketBrief,
+          ].filter(Boolean).join("\n\n"),
           trendContext,
           vision,
           lockedStyle: vision?.suggested_style,

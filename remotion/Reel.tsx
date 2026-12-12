@@ -33,6 +33,9 @@ const ReelScene: React.FC<{
   const { fps, height, width } = useVideoConfig();
   const vertical = height > width;
   const palette = PALETTE[props.platform];
+  const shotDirection = `${data.shot} ${data.action}`.toLowerCase();
+  const detailShot = /\b(macro|close[- ]?up|detail|texture|label|material|ingredient|button)\b/.test(shotDirection);
+  const contextShot = /\b(wide|context|lifestyle|environment|in use|scale|room)\b/.test(shotDirection);
   const enter = spring({
     frame: Math.max(0, frame - 5),
     fps,
@@ -44,12 +47,24 @@ const ReelScene: React.FC<{
     [0, 1],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
+  const titleReveal = interpolate(frame, [3, 21], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
   const scale = interpolate(
     frame,
     [0, REEL_SCENE_DURATION_IN_FRAMES],
-    [1.04, index % 2 === 0 ? 1.12 : 1.08],
+    [
+      detailShot ? 1.18 : contextShot ? 1.01 : 1.04,
+      detailShot ? 1.4 : contextShot ? 1.07 : index % 2 === 0 ? 1.14 : 1.09,
+    ],
     { extrapolateRight: "clamp" }
   );
+  const imagePosition = detailShot
+    ? index % 2 === 0 ? "62% 38%" : "38% 62%"
+    : contextShot ? "50% 50%" : "50% 44%";
+  const headlineTop = [0.25, 0.38, 0.21, 0.31][index] ?? 0.25;
+  const captionBottom = [440, 390, 470, 420][index] ?? 440;
   const rotation = interpolate(
     frame,
     [0, REEL_SCENE_DURATION_IN_FRAMES],
@@ -79,6 +94,7 @@ const ReelScene: React.FC<{
             height: "100%",
             objectFit: "cover",
             transform: `scale(${scale})`,
+            objectPosition: imagePosition,
             filter: "saturate(0.82) contrast(1.08)",
           }}
         />
@@ -90,6 +106,7 @@ const ReelScene: React.FC<{
             height: "100%",
             objectFit: "cover",
             transform: `scale(${scale})`,
+            objectPosition: imagePosition,
             filter: data.closing ? "saturate(0.95)" : "saturate(0.86) contrast(1.04)",
           }}
         />
@@ -168,7 +185,7 @@ const ReelScene: React.FC<{
       <div
         style={{
           position: "absolute",
-          top: vertical ? height * 0.28 : height * 0.25,
+          top: height * headlineTop,
           left: vertical ? 76 : 82,
           right: vertical ? 76 : 82,
           opacity: Math.max(0, 1 - exit * 0.35),
@@ -208,6 +225,7 @@ const ReelScene: React.FC<{
             letterSpacing: vertical ? -3.2 : -2.4,
             textWrap: "balance",
             textShadow: "0 8px 34px rgba(0,0,0,.4)",
+            clipPath: `inset(0 ${(1 - titleReveal) * 100}% 0 0)`,
           }}
         >
           {data.headline}
@@ -230,7 +248,7 @@ const ReelScene: React.FC<{
           position: "absolute",
           left: vertical ? 76 : 82,
           right: vertical ? 76 : 82,
-          bottom: vertical ? 440 : 118,
+          bottom: vertical ? captionBottom : 118,
           color: "white",
           fontFamily: "Arial, Helvetica, sans-serif",
           transform: `translateY(${interpolate(enter, [0, 1], [30, 0])}px)`,
@@ -376,6 +394,9 @@ export const RoamReel: React.FC<ReelProps> = (props) => {
     safeScenes.push({
       headline: props.productName,
       caption: props.productName,
+      shot: "Product shot",
+      action: "Hold on the product",
+      edit: "Clean cut",
       closing: safeScenes.length === 3,
     });
   }
@@ -391,7 +412,14 @@ export const RoamReel: React.FC<ReelProps> = (props) => {
       </TransitionSeries.Sequence>
     );
     if (index < safeScenes.length - 1) {
-      const direction = WIPE_DIRECTIONS[index];
+      const edit = scene.edit.toLowerCase();
+      const direction = edit.includes("left")
+        ? "from-left"
+        : edit.includes("up") || edit.includes("rise")
+          ? "from-bottom"
+          : edit.includes("right")
+            ? "from-right"
+            : WIPE_DIRECTIONS[index];
       children.push(
         <TransitionSeries.Transition
           key={`transition-${index}`}
