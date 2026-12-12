@@ -1,6 +1,13 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: [
+    "@remotion/renderer",
+    "@remotion/compositor-win32-x64-msvc",
+  ],
+  outputFileTracingIncludes: {
+    "/api/creatives/[id]/video": ["./.remotion/bundle/**/*"],
+  },
   images: {
     unoptimized: true,
   },

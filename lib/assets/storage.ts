@@ -6,6 +6,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import ffmpegStaticPath from "ffmpeg-static";
 import sharp from "sharp";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import type { Asset, AssetKind } from "@/lib/types";
@@ -13,6 +14,18 @@ import type { Asset, AssetKind } from "@/lib/types";
 const DATA_DIR = process.env.ROAM_DATA_DIR ?? join(process.cwd(), "data");
 export const LOCAL_UPLOAD_DIR = join(DATA_DIR, "uploads");
 const BUCKET = process.env.SUPABASE_STORAGE_BUCKET ?? "roam-assets";
+const bundledFfmpegPath =
+  ffmpegStaticPath && existsSync(ffmpegStaticPath)
+    ? ffmpegStaticPath
+    : join(
+        process.cwd(),
+        "node_modules",
+        "ffmpeg-static",
+        process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"
+      );
+const FFMPEG_PATH =
+  process.env.FFMPEG_PATH ||
+  (existsSync(bundledFfmpegPath) ? bundledFfmpegPath : "ffmpeg");
 
 /* ------------------------------------------------------ Cloudflare R2 (S3) */
 
@@ -420,7 +433,8 @@ async function runBinary(
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const run = promisify(execFile);
-  const { stdout, stderr } = await run(command, args, {
+  const executable = command === "ffmpeg" ? FFMPEG_PATH : command;
+  const { stdout, stderr } = await run(executable, args, {
     encoding: "buffer",
     maxBuffer: 32 * 1024 * 1024,
   });

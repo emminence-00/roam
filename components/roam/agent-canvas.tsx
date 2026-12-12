@@ -790,14 +790,7 @@ export function AgentCanvas({
         throw new Error(data.error ?? "Video render failed");
       }
       replaceCreative(id, data.creative as Creative);
-      const audioLabel = data.audio_mode === "voiceover" || data.audio_mode === "voiceover_music"
-        ? "voiceover generated"
-        : data.audio_mode === "source_audio" || data.audio_mode === "source_audio_music"
-          ? "source audio retained"
-          : data.audio_mode === "music"
-            ? "music bed added"
-            : "no audio source configured";
-      toast.success(`MP4 rendered · ${Math.round(Number(data.duration_sec ?? 13))}s · ${audioLabel}`);
+      toast.success(`MP4 rendered · ${Math.round(Number(data.duration_sec ?? 13))}s`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Video render failed");
     } finally {
@@ -1836,6 +1829,7 @@ function CreativeCard({
   const [previewMode, setPreviewMode] = useState<"image" | "video">(
     renderedVideo ? "video" : "image"
   );
+  const [sourceImageFailed, setSourceImageFailed] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduledFor, setScheduledFor] = useState("");
   const activeFormat =
@@ -1860,6 +1854,10 @@ function CreativeCard({
   useEffect(() => {
     if (renderedVideo) setPreviewMode("video");
   }, [renderedVideo]);
+
+  useEffect(() => {
+    setSourceImageFailed(false);
+  }, [creative.asset_id]);
 
   useEffect(() => {
     setHook(creative.payload.hook ?? "");
@@ -2027,6 +2025,19 @@ function CreativeCard({
               alt="Rendered ad"
               className="w-full rounded border border-border"
             />
+          ) : creative.asset_id && !sourceImageFailed ? (
+            <div className="space-y-1">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`/api/assets/file/${creative.asset_id}`}
+                alt="Uploaded product photo"
+                onError={() => setSourceImageFailed(true)}
+                className="aspect-[4/5] w-full rounded border border-border bg-background object-contain"
+              />
+              <p className="text-center text-[10px] text-muted-foreground">
+                Uploaded photo · ad render pending
+              </p>
+            </div>
           ) : (
             <div className="flex aspect-[4/5] items-center justify-center rounded border border-dashed border-border text-[11px] text-muted-foreground">
               no image yet

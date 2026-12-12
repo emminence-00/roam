@@ -4,11 +4,12 @@ import { renderCreativeReel, type VideoFormat } from "@/lib/creative/video";
 import type { AdStyle } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 export const maxDuration = 120;
 
 /**
- * Renders a 9:16 (or 16:9) MP4 video reel from the creative's product shot,
- * script beats, and word-burst ASS captions using local ffmpeg.
+ * Renders a 9:16 (or 16:9) Remotion MP4 from the creative's script and product
+ * assets, then persists it through the shared asset storage system.
  */
 export async function POST(
   req: Request,
@@ -39,14 +40,13 @@ export async function POST(
     const result = await renderCreativeReel(creative, campaign, productAsset, {
       format,
       style,
+      origin: new URL(req.url).origin,
     });
 
     return NextResponse.json({
       creative: result.creative,
       video_asset: result.videoAsset,
       duration_sec: result.durationSec,
-      audio_mode: result.audioMode,
-      production_qa: result.qualityReport,
     });
   } catch (err) {
     return NextResponse.json(
@@ -54,7 +54,7 @@ export async function POST(
         error:
           err instanceof Error
             ? err.message
-            : "Failed to render video reel. Ensure ffmpeg is available.",
+            : "Failed to render video reel. Ensure the Remotion bundle and browser are available.",
       },
       { status: 500 }
     );
