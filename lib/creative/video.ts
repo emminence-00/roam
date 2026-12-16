@@ -10,6 +10,7 @@ import {
 } from "@remotion/vercel";
 import {
   isR2Configured,
+  probeMediaDuration,
   readAssetBytes,
   runFfmpeg,
   storeAssetFile,
@@ -28,8 +29,19 @@ import {
 import {
   REEL_DURATION_IN_FRAMES,
   REEL_FPS,
+  REEL_MAX_SCENE_FRAMES,
+  REEL_MIN_SCENE_FRAMES,
+  REEL_SCENE_COUNT,
+  REEL_TRANSITION_DURATION_IN_FRAMES,
+  reelDuration,
 } from "../../remotion/config";
-import type { ReelProps, ReelScene } from "../../remotion/types";
+import type {
+  ReelProps,
+  ReelScene,
+  SceneLayout,
+  SceneMotion,
+  SceneTransition,
+} from "../../remotion/types";
 import type { AdStyle, Asset, Campaign, Creative } from "@/lib/types";
 import sharp from "sharp";
 
@@ -102,6 +114,64 @@ function soundEffectCues(creative: Creative): SoundEffectCue[] {
       description: plan.audio_direction?.trim() || defaultDescriptions[cueIndex],
     };
   });
+}
+
+/**
+ * Turns the storyboard into an edit: each scene gets a layout, a camera move,
+ * a transition and optional handheld shake, read from the shot/edit notes the
+ * agent wrote, with varied defaults so the cuts don't all look the same.
+ */
+function styleScenes(scenes: ReelScene[], creative: Creative): ReelScene[] {
+  const format = creative.payload.creative_format;
+  const defaultMotions: SceneMotion[] = ["zoom-in", "pan-left", "zoom-out", "push-up"];
+  const defaultLayouts: SceneLayout[] = ["hero", "split", "stat", "end"];
+  return scenes.map((scene, index) => {
+    const notes = scene as ReelScene & { shot?: string; action?: string; edit?: string };
+    const text = `${notes.shot ?? ""} ${notes.action ?? ""} ${notes.edit ?? ""}`.toLowerCase();
+    const wordCount = scene.headline.trim().split(/\s+/).filter(Boolean).length;
+
+    let layout: SceneLayout = defaultLayouts[index] ?? "hero";
+    if (index === 1 && wordCount <= 4 && format !== "product_demo") layout = "stat";
+    if (index === 2 && wordCount > 7) layout = "hero";
+    if (index > 0 && index < 3 && /\b(detail|macro|close[- ]?up)\b/.test(text)) layout = "split";
+
+    let motion: SceneMotion = defaultMotions[index] ?? "zoom-in";
+    if (/\b(macro|close[- ]?up|detail|push in|zoom in)\b/.test(text)) motion = "zoom-in";
+    else if (/\b(wide|establishing|pull back|zoom out)\b/.test(text)) motion = "zoom-out";
+    else if (/pan right|left to right/.test(text)) motion = "pan-right";
+    else if (/pan left|right to left/.test(text)) motion = "pan-left";
+
+    let transition: SceneTransition | undefined;
+    if (/\b(whip|swipe|slide)\b/.test(text)) transition = "slide";
+    else if (/\b(flip|spin|twirl)\b/.test(text)) transition = "flip";
+    else if (/\b(dissolve|cross[- ]?fade|fade)\b/.test(text)) transition = "fade";
+    else if (/\bwipe\b/.test(text)) transition = "wipe";
+
+    const shake = format === "ugc" || /\b(handheld|selfie|shaky|ugc)\b/.test(text);
+    return { ...scene, layout, motion, transition, shake };
+  });
+}
+
+/**
+ * Sizes each scene to its share of the narration so the picture follows the
+ * voice instead of a fixed timer. Without a voiceover the default length is kept.
+ */
+function planSceneDurations(scenes: ReelScene[], voiceoverSec: number | null): number[] {
+  const weights = scenes.map((scene) =>
+    Math.max(3, (scene.caption || scene.headline).trim().split(/\s+/).filter(Boolean).length)
+  );
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const wantedFrames = voiceoverSec
+    ? Math.ceil((voiceoverSec + 1) * REEL_FPS)
+    : REEL_DURATION_IN_FRAMES;
+  const targetFrames = Math.min(Math.max(REEL_DURATION_IN_FRAMES, wantedFrames), 50 * REEL_FPS);
+  const sceneFrameTotal = targetFrames + (REEL_SCENE_COUNT - 1) * REEL_TRANSITION_DURATION_IN_FRAMES;
+  return weights.map((weight) =>
+    Math.min(
+      REEL_MAX_SCENE_FRAMES,
+      Math.max(REEL_MIN_SCENE_FRAMES, Math.round((sceneFrameTotal * weight) / totalWeight))
+    )
+  );
 }
 
 function assetUrl(asset: Asset, origin: string): string {
@@ -262,6 +332,27 @@ export async function renderCreativeReel(
     } else {
       productSrc = productAsset ? assetUrl(productAsset, origin) : adCardSrc;
     }
+    // Voiceover, music and sound effects come first: the narration's real
+    // length decides how long each scene stays on screen.
+    const cues = soundEffectCues(creative);
+    const [musicPath, voiceoverAudio, soundEffectAudio] = await Promise.all([
+      resolveLicensedMusicPath(),
+      isElevenLabsConfigured()
+        ? synthesizeVoiceover(voiceoverText(creative))
+        : Promise.resolve(null),
+      synthesizeSoundEffects(cues),
+    ]);
+    const voiceoverPath = voiceoverAudio
+      ? join(workDir, "voiceover.mp3")
+      : null;
+    if (voiceoverAudio && voiceoverPath) {
+      await writeFile(voiceoverPath, voiceoverAudio);
+    }
+    const voiceoverSec = voiceoverPath
+      ? await probeMediaDuration(voiceoverPath)
+      : null;
+    const reelScenes = styleScenes(extractScenes(creative, campaign), creative);
+    const sceneDurations = planSceneDurations(reelScenes, voiceoverSec);
     const inputProps: ReelProps = {
       brandName: campaign.product_name,
       platform: creative.platform,
@@ -271,14 +362,15 @@ export async function renderCreativeReel(
       adCardSrc,
       offer: campaign.offer,
       cta: creative.payload.cta || "Discover it",
-      scenes: extractScenes(creative, campaign),
+      scenes: reelScenes,
+      sceneDurations,
     };
     const id = compositionId(creative, format);
     const outputPath = join(workDir, `reel-${creative.id}-${format}.mp4`);
     let mp4Buffer: Buffer;
     let width = format === "landscape" ? 1280 : 1080;
     let height = format === "landscape" ? 720 : 1920;
-    let durationSec = REEL_DURATION_IN_FRAMES / REEL_FPS;
+    let durationSec = reelDuration(sceneDurations) / REEL_FPS;
 
     if (useVercelSandbox) {
       const sandbox = await createSandbox({ timeoutInMilliseconds: 300_000 });
@@ -316,7 +408,8 @@ export async function renderCreativeReel(
         audioCodec: "aac",
         pixelFormat: "yuv420p",
         crf: 20,
-        concurrency: Math.min(4, Math.max(1, cpus().length)),
+        concurrency: Math.max(2, Math.min(8, cpus().length - 1)),
+        x264Preset: "veryfast",
         enforceAudioTrack: true,
         logLevel: "error",
         timeoutInMilliseconds: 120_000,
@@ -334,20 +427,6 @@ export async function renderCreativeReel(
       productAsset?.kind === "video"
         ? await videoHasAudibleAudio(outputPath)
         : false;
-    const cues = soundEffectCues(creative);
-    const [musicPath, voiceoverAudio, soundEffectAudio] = await Promise.all([
-      resolveLicensedMusicPath(),
-      isElevenLabsConfigured()
-        ? synthesizeVoiceover(voiceoverText(creative))
-        : Promise.resolve(null),
-      synthesizeSoundEffects(cues),
-    ]);
-    const voiceoverPath = voiceoverAudio
-      ? join(workDir, "voiceover.mp3")
-      : null;
-    if (voiceoverAudio && voiceoverPath) {
-      await writeFile(voiceoverPath, voiceoverAudio);
-    }
     const soundEffects = await Promise.all(
       soundEffectAudio.map(async (audio, index) => {
         const path = join(workDir, `sound-effect-${index}.mp3`);

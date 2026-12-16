@@ -222,11 +222,14 @@ export async function generateNextVariant(
     existing.find((c) => c.asset_id)?.asset_id ?? null;
   const productAsset = sourceAssetId ? await getAsset(sourceAssetId) : null;
 
-  const vision = await analyzeAsset(productAsset);
+  // Vision review and trend research are independent, so run them together.
   const settings = await getSettings();
-  const trendResearch = process.env.TAVILY_API_KEY
-    ? await researchTrendSignals(settings.niche, platform, campaign.product_name)
-    : null;
+  const [vision, trendResearch] = await Promise.all([
+    analyzeAsset(productAsset),
+    process.env.TAVILY_API_KEY
+      ? researchTrendSignals(settings.niche, platform, campaign.product_name)
+      : Promise.resolve(null),
+  ]);
   const trendContext = trendResearch?.signals.slice(0, 5).map((signal) => ({
     title: signal.title,
     url: signal.url,
@@ -271,26 +274,32 @@ export async function generateNextVariant(
     return { creative: null, reason: "The model returned no variant." };
   }
 
-  let rendered = await renderCreativeAd(
-    created,
-    campaign,
-    productAsset,
-    formatForPlatform(created.platform),
-    created.payload.visual_style
-  );
-
-  // Autonomous posts are organic-first, so the challenger ships as a reel too.
+  // One deliverable: the finished reel. The ad card is rendered inside the reel
+  // pipeline for its end scene, so no separate still is generated or stored.
+  let rendered: Creative = created;
   let reelError: string | null = null;
   try {
-    const reel = await renderCreativeReel(rendered, campaign, productAsset, {
-      format: rendered.platform === "youtube" ? "landscape" : "story",
-      style: rendered.payload.visual_style,
+    const reel = await renderCreativeReel(created, campaign, productAsset, {
+      format: created.platform === "youtube" ? "landscape" : "story",
+      style: created.payload.visual_style,
     });
     rendered = reel.creative;
   } catch (error) {
-    // Keep the still image usable, but never hide why the video is missing.
     reelError = error instanceof Error ? error.message : "Reel rendering failed.";
     console.error("[agent] reel render failed:", reelError);
+    // Only now fall back to a still so the draft is not empty. Agent drafts
+    // without a rendered video are not uploaded.
+    try {
+      rendered = await renderCreativeAd(
+        created,
+        campaign,
+        productAsset,
+        formatForPlatform(created.platform),
+        created.payload.visual_style
+      );
+    } catch {
+      // Keep the text-only draft.
+    }
   }
 
   // Keep the vision notes & framework attribution on the draft so the canvas explains the angle.
@@ -305,6 +314,6 @@ export async function generateNextVariant(
 
   return {
     creative: withNotes,
-    reason: `New ${platform} ${nextFormat} challenger (${nextFramework}) selected using normalized performance, under-tested formats${trendContext.length ? `, and ${trendContext.length} trend research sources` : ""}.${noConnectionNote}${reelError ? ` Video was not rendered, so this is an image-only draft: ${reelError}` : ""}`,
+    reason: `New ${platform} ${nextFormat} challenger (${nextFramework}) selected using normalized performance, under-tested formats${trendContext.length ? `, and ${trendContext.length} trend research sources` : ""}.${noConnectionNote}${reelError ? ` The final video was not rendered, so nothing will be uploaded until it is: ${reelError}` : ""}`,
   };
 }

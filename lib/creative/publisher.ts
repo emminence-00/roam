@@ -185,6 +185,18 @@ export async function publishCreative(
   }
   const assetId = asset.id;
 
+  // Agent drafts ship one deliverable: the finished reel. Never fall back to
+  // posting a still or the raw upload when the video is missing.
+  if (
+    creative.payload.autonomous_generated === true &&
+    asset.id !== creative.payload.rendered_video_id &&
+    !options.assetId
+  ) {
+    throw new Error(
+      "The final video for this draft has not been rendered, so there is nothing to upload yet. Render the reel first."
+    );
+  }
+
   const isVideo = asset.kind === "video";
   const primaryPlatform = platforms[0];
   const title = buildTitle(creative, primaryPlatform);

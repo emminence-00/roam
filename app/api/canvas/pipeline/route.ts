@@ -157,15 +157,30 @@ function videoIntakeAnswers(
   return { focus, platform: platform as SocialPlatform };
 }
 
+function isExplicitProductionRequest(instruction: string): boolean {
+  const isDirectRequest =
+    /^\s*(?:(?:please|can you|could you|i want you to|help me)\s+)?(?:create|generate|render|write|draft|produce|make)\b/i.test(
+      instruction
+    );
+  const mentionsCreative =
+    /\b(?:ad|video|reel|shorts?|creative|campaign|post|content|caption|script|instagram|tiktok|youtube)\b/i.test(
+      instruction
+    );
+  return isDirectRequest && mentionsCreative;
+}
+
 /**
  * Chooses where the ad should run.
  *
  * When the user requests one video, the pipeline asks them to pick its
  * platform. For image-ad batches, retain the automatic platform selection.
  */
-function choosePlatforms(assetKind: "image" | "video" | null): SocialPlatform[] {
-  if (assetKind === "video") return ["instagram", "tiktok", "youtube"];
-  return ["instagram", "tiktok"];
+function choosePlatforms(instruction: string | undefined): SocialPlatform[] {
+  // One post per run. Use the platform named in the request, else Instagram.
+  const mention = (instruction ?? "")
+    .match(/\b(instagram|tiktok|youtube)\b/i)?.[1]
+    ?.toLowerCase();
+  return [(mention as SocialPlatform | undefined) ?? "instagram"];
 }
 
 /**
@@ -241,19 +256,21 @@ export async function POST(req: Request) {
           body.instruction?.trim() &&
           !isQuestionnaireResponse(body.instruction)
         ) {
-          const decision = await decideRequestIntent(
-            body.instruction.trim(),
-            Boolean(body.campaign_id)
-          );
-          if (decision.intent === "conversation") {
-            send({
-              type: "block",
-              messageId,
-              block: { kind: "text", text: decision.reply },
-            });
-            send({ type: "done", messageId });
-            controller.close();
-            return;
+          if (!isExplicitProductionRequest(body.instruction)) {
+            const decision = await decideRequestIntent(
+              body.instruction.trim(),
+              Boolean(body.campaign_id)
+            );
+            if (decision.intent === "conversation") {
+              send({
+                type: "block",
+                messageId,
+                block: { kind: "text", text: decision.reply },
+              });
+              send({ type: "done", messageId });
+              controller.close();
+              return;
+            }
           }
         }
 
@@ -265,10 +282,10 @@ export async function POST(req: Request) {
           "running"
         );
 
-        const settings = await getSettings();
-        const sourceContext = await extractSourceContextFromInstruction(
-          body.instruction
-        );
+        const [settings, sourceContext] = await Promise.all([
+          getSettings(),
+          extractSourceContextFromInstruction(body.instruction),
+        ]);
         const enrichedInstruction = [
           body.instruction?.trim(),
           sourceContext
@@ -285,15 +302,17 @@ export async function POST(req: Request) {
             : [];
         const assetIds = [...new Set(requestedAssetIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))];
         if (assetIds.length > 12) throw new Error("A campaign can include up to 12 media files. Remove some files and try again.");
-        const assets = (
-          await Promise.all(assetIds.map((id) => getAsset(id)))
-        ).filter((a): a is NonNullable<typeof a> => a !== null);
+        const [loadedAssets, existingCampaign] = await Promise.all([
+          Promise.all(assetIds.map((id) => getAsset(id))),
+          body.campaign_id ? getCampaign(body.campaign_id) : Promise.resolve(null),
+        ]);
+        const assets = loadedAssets.filter(
+          (a): a is NonNullable<typeof a> => a !== null
+        );
         const asset = assets[0] ?? null;
         const hasInstruction = Boolean(body.instruction?.trim());
 
-        let campaign = body.campaign_id
-          ? await getCampaign(body.campaign_id)
-          : null;
+        let campaign = existingCampaign;
 
         // If the user dropped media with no text, look at the media first,
         // ask follow-up questions, and wait for their reply before generating ads.
@@ -523,8 +542,8 @@ export async function POST(req: Request) {
 
         const platforms = videoAnswers
           ? [videoAnswers.platform]
-          : choosePlatforms(asset?.kind ?? null);
-        const variants = videoAnswers ? 1 : 2;
+          : choosePlatforms(body.instruction);
+        const variants = 1;
         let trendContext: NonNullable<Parameters<typeof generateCreatives>[0]["trendContext"]> = [];
         let trendBrief = "";
         let marketBrief = "";
@@ -535,15 +554,23 @@ export async function POST(req: Request) {
             "Scanning platform-native formats, category conversations and competitor positioning",
             "running"
           );
-          const research = await Promise.all(
-            platforms.map((platform) =>
-              researchTrendSignals(
-                researchNiche(settings.niche, vision, campaign.product_name),
-                platform,
-                campaign.product_name
-              )
-            )
+          const niche = researchNiche(
+            settings.niche,
+            vision,
+            campaign.product_name
           );
+          const [research, market] = await Promise.all([
+            Promise.all(
+              platforms.map((platform) =>
+                researchTrendSignals(niche, platform, campaign.product_name)
+              )
+            ),
+            researchMarketLandscape(
+              campaign.product_name,
+              niche,
+              campaign.product_url
+            ),
+          ]);
           const uniqueSignals = research
             .flatMap((result) => result.signals)
             .filter((signal, index, all) => all.findIndex((item) => item.url === signal.url) === index)
@@ -580,11 +607,6 @@ export async function POST(req: Request) {
               ? `${uniqueSignals.length} trend references found across ${platforms.length} platforms`
               : "No verified trend sources found; no trend claims will be invented",
             "done"
-          );
-          const market = await researchMarketLandscape(
-            campaign.product_name,
-            researchNiche(settings.niche, vision, campaign.product_name),
-            campaign.product_url
           );
           marketBrief = [
             "COMPETITOR AND CATEGORY RESEARCH (public indexed sources; not verified market-share data):",
@@ -707,13 +729,9 @@ export async function POST(req: Request) {
               : null;
             creativeRenderIndex += 1;
 
-            let updated = await renderCreativeAd(
-              creative,
-              campaign,
-              productAsset,
-              formatForPlatform(creative.platform),
-              vision?.suggested_style
-            );
+            // The reel is the one deliverable. Its end card is composited inside
+            // the reel pipeline, so no separate still is rendered up front.
+            let updated: Creative = creative;
 
             // If no raw footage was supplied, optionally generate a real motion
             // clip from the product image. This is opt-in because provider usage
@@ -750,9 +768,19 @@ export async function POST(req: Request) {
               if (updated.payload.production_qa) qualityReports.push(updated.payload.production_qa);
               reels += 1;
             } catch (reelError) {
-              // Keep the rendered image usable if video encoding fails, but make
-              // the missing reel explicit in the job and review record.
               renderErrors.push(reelError instanceof Error ? reelError.message : "Video render failed");
+              // Only when the video fails: render a still so the card is not empty.
+              try {
+                updated = await renderCreativeAd(
+                  creative,
+                  campaign,
+                  productAsset,
+                  formatForPlatform(creative.platform),
+                  vision?.suggested_style
+                );
+              } catch {
+                // Keep the text-only draft.
+              }
             }
 
             productionCreatives.push(updated);
@@ -789,8 +817,10 @@ export async function POST(req: Request) {
           "Sampling the exported MP4s to check product visibility, framing, text placement and visual continuity",
           "running"
         );
+        // Extra AI review passes are slow; opt in with ROAM_FULL_REVIEW=true.
+        const fullReview = process.env.ROAM_FULL_REVIEW === "true";
         const visuallyReviewedCreatives: Creative[] = [];
-        for (const creative of productionCreatives) {
+        for (const creative of fullReview ? productionCreatives : []) {
           const videoId = creative.payload.rendered_video_id;
           if (!videoId) {
             visuallyReviewedCreatives.push(creative);
@@ -844,13 +874,17 @@ export async function POST(req: Request) {
           visuallyReviewedCreatives.find((item) => item.id === creative.id) ??
           productionCreatives.find((item) => item.id === creative.id) ?? creative
         );
-        const reviewedCreatives = await reviewCreativeBatch(reviewInputs, campaign);
+        const reviewedCreatives = fullReview
+          ? await reviewCreativeBatch(reviewInputs, campaign)
+          : reviewInputs;
         const readyCount = reviewedCreatives.filter((creative) => creative.payload.production_review?.verdict === "ready").length;
         const reviseCount = reviewedCreatives.filter((creative) => creative.payload.production_review?.verdict === "revise").length;
         pushStep(
           "review",
           "Review the creative",
-          `${readyCount} ready for human review · ${reviseCount} flagged for revision · all exports still require your approval`,
+          fullReview
+            ? `${readyCount} ready for human review · ${reviseCount} flagged for revision · all exports still require your approval`
+            : "Quick mode: extra AI review passes skipped. Watch the video yourself before approving.",
           "done"
         );
         for (const creative of reviewedCreatives) {

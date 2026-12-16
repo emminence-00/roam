@@ -242,6 +242,35 @@ export async function runFfmpeg(
   return runBinary("ffmpeg", args);
 }
 
+/** Duration in seconds of an audio/video file, read through ffmpeg. */
+export async function probeMediaDuration(
+  filePath: string
+): Promise<number | null> {
+  const parse = (text: string): number | null => {
+    const match = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    return match
+      ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])
+      : null;
+  };
+  try {
+    const { stderr } = await runBinary("ffmpeg", [
+      "-hide_banner",
+      "-i",
+      filePath,
+      "-f",
+      "null",
+      "-",
+    ]);
+    return parse(stderr);
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error
+        ? String((error as { stderr?: unknown }).stderr ?? "")
+        : "";
+    return parse(stderr);
+  }
+}
+
 export async function videoHasAudibleAudio(filePath: string): Promise<boolean> {
   try {
     const { stderr } = await runBinary("ffmpeg", [

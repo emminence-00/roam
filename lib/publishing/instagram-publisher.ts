@@ -238,6 +238,14 @@ export async function publishWithInstagramPublisher(params: {
       postId,
       url: `https://www.instagram.com/${params.isVideo ? "reel" : "p"}/${postId}/`,
     };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (/404/i.test(detail) && /not-logged-in|page not found|instagram\.com/i.test(detail)) {
+      throw new Error(
+        "Instagram's unofficial username/password uploader received an HTML 404. Account credentials alone do not enable official publishing. Configure a Meta app and connect Instagram in Settings > Platforms."
+      );
+    }
+    throw error;
   } finally {
     try {
       await rm(mediaDir, { recursive: true, force: true });

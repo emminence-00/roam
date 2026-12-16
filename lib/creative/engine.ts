@@ -122,7 +122,54 @@ function dedupeCreativeDrafts(drafts: CreativeDraft[]): CreativeDraft[] {
 }
 
 function hasCompleteVideoScript(draft: CreativeDraft): boolean {
-  return Boolean(draft.script?.trim()) && (draft.scene_plan?.length ?? 0) >= 3;
+  return (
+    typeof draft.script === "string" &&
+    Boolean(draft.script.trim()) &&
+    Array.isArray(draft.scene_plan) &&
+    draft.scene_plan.length >= 3
+  );
+}
+
+/** Models sometimes return a list or object where a string is expected. */
+function textOf(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(textOf).filter(Boolean).join("\n");
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return textOf(
+      record.text ?? record.line ?? record.content ?? record.voiceover ?? Object.values(record)
+    );
+  }
+  return value == null ? "" : String(value);
+}
+
+/** Coerces loosely-shaped model output into the draft shape the rest of the engine expects. */
+function coerceDraft(draft: CreativeDraft): CreativeDraft {
+  const raw = (draft ?? {}) as unknown as Record<string, unknown>;
+  const scenePlan = Array.isArray(raw.scene_plan)
+    ? raw.scene_plan.flatMap((value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+        const scene = value as Record<string, unknown>;
+        const startSec = Number(scene.start_sec);
+        const durationSec = Number(scene.duration_sec);
+        return [{
+          start_sec: Number.isFinite(startSec) ? startSec : undefined,
+          duration_sec: Number.isFinite(durationSec) ? durationSec : undefined,
+          shot: textOf(scene.shot),
+          action: textOf(scene.action),
+          overlay: textOf(scene.overlay),
+          edit: textOf(scene.edit),
+          audio_direction: textOf(scene.audio_direction),
+          voiceover: textOf(scene.voiceover),
+        }];
+      })
+    : undefined;
+  return {
+    ...(draft ?? {}),
+    script: textOf(raw.script),
+    voiceover: textOf(raw.voiceover) || undefined,
+    scene_plan: scenePlan,
+  };
 }
 
 const CREATIVE_FORMATS = [
@@ -748,7 +795,9 @@ export async function generateCreatives(
       ].join("\n"),
       maxTokens: 7000,
     });
-    drafts = Array.isArray(result.data.variants) ? result.data.variants : [];
+    drafts = Array.isArray(result.data.variants)
+      ? result.data.variants.map(coerceDraft)
+      : [];
     tokensUsed = result.tokensUsed;
   } catch (error) {
     // Never silently substitute generic template ads for failed model output.
@@ -784,6 +833,9 @@ export async function generateCreatives(
 
     const distinctRequired = Math.min(variantsPerPlatform, CREATIVE_FORMATS.length);
     if (uniqueFormats.size < distinctRequired) {
+      if (variantsPerPlatform === 1 && platformDrafts.length > 0) {
+        return platformDrafts.slice(0, 1);
+      }
       return distinct.slice(0, variantsPerPlatform);
     }
     return [...distinct, ...remaining].slice(0, variantsPerPlatform);
@@ -807,8 +859,11 @@ export async function generateCreatives(
     const missingByPlatform = getPlatformNeeds().filter((need) => need.missing > 0);
     if (missingByPlatform.length === 0) break;
 
+    let completion: Awaited<
+      ReturnType<typeof generateStrictJson<{ variants: CreativeDraft[] }>>
+    >;
     try {
-      const completion = await generateStrictJson<{ variants: CreativeDraft[] }>({
+      completion = await generateStrictJson<{ variants: CreativeDraft[] }>({
         system: [
           "You are Roam's senior performance creative director and short-form video producer.",
           "Create only the missing concepts and use the exact creative_format requested for each slot.",
@@ -835,16 +890,18 @@ export async function generateCreatives(
         ].join("\n"),
         maxTokens: 7000,
       });
-      drafts = dedupeCreativeDrafts([
-        ...drafts,
-        ...(Array.isArray(completion.data.variants) ? completion.data.variants : []),
-      ]).filter(hasCompleteVideoScript);
-      tokensUsed += completion.tokensUsed;
-      if (!Array.isArray(completion.data.variants) || completion.data.variants.length === 0) break;
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown model error";
       throw new Error(`The model returned an incomplete batch and could not fill the missing concepts. No videos were rendered. ${detail}`);
     }
+    drafts = dedupeCreativeDrafts([
+      ...drafts,
+      ...(Array.isArray(completion.data.variants)
+        ? completion.data.variants.map(coerceDraft)
+        : []),
+    ]).filter(hasCompleteVideoScript);
+    tokensUsed += completion.tokensUsed;
+    if (!Array.isArray(completion.data.variants) || completion.data.variants.length === 0) break;
   }
 
   const finalPlatformNeeds = getPlatformNeeds();

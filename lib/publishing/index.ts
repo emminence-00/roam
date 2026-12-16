@@ -514,7 +514,8 @@ export async function publishMedia(
     try {
       if (platform === "instagram") {
         const publisherCredentials = getInstagramPublisherCredentials();
-        if (publisherCredentials) {
+        const oauthConnection = await loadConnection("instagram");
+        if (publisherCredentials && !oauthConnection) {
           const result = await publishWithInstagramPublisher({
             media: options.media,
             mimeType: options.mimeType ?? (options.isVideo ? "video/mp4" : "image/jpeg"),

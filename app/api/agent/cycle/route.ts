@@ -7,7 +7,7 @@ import {
 } from "@/inngest/jobs";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 /**
  * Triggers Roam's autonomous background loop on demand:
