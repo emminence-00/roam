@@ -149,8 +149,8 @@ function buildTrackedUrl(
 }
 
 /**
- * Publishes a creative with Roam's own backend. Photos and videos go straight
- * to the platform APIs using the encrypted OAuth connection stored in the
+ * Publishes a creative with Roam's own backend. Instagram can use Bundle;
+ * other provider APIs use the encrypted OAuth connections stored in the
  * database. Future posts are handed to Roam's scheduler.
  */
 export async function publishCreative(

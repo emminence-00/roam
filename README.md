@@ -180,13 +180,17 @@ INSTAGRAM_UNIFIED_GRAPH_VERSION=v27.0
 # Legacy Instagram Login credentials (used only when no config ID is set).
 INSTAGRAM_APP_ID=...
 INSTAGRAM_APP_SECRET=...
-# Optional unofficial Instagram login uploader (takes precedence over Meta OAuth)
+# Optional unofficial Instagram login uploader (used when Bundle is not configured)
 INSTAGRAM_PUBLISHER_USERNAME=...
 INSTAGRAM_PUBLISHER_PASSWORD=...
 # Optional persistent directory for its session cookies
 # INSTAGRAM_PUBLISHER_COOKIE_DIR=/secure/persistent/path
 # Verify token for Meta's webhook callback check (Settings -> Platforms shows the URL)
 INSTAGRAM_WEBHOOK_VERIFY_TOKEN=...
+# Optional Bundle Instagram publishing (takes precedence when configured)
+BUNDLE_APIKEY=...
+# Optional when the API key has access to multiple Bundle teams
+# BUNDLE_TEAM_ID=...
 TIKTOK_CLIENT_KEY=...
 TIKTOK_CLIENT_SECRET=...
 GOOGLE_CLIENT_ID=...
@@ -225,8 +229,18 @@ Instagram, TikTok and YouTube OAuth apps, or read
 For Instagram Unified Login, register the exact redirect URI shown in Settings
 &rarr; Platforms, including `/api/platforms/callback`, in the Meta configuration.
 
+When `BUNDLE_APIKEY` is set on the server, Instagram connection and publishing
+use Bundle's hosted account flow and API instead of Roam's Meta OAuth or
+unofficial Instagram uploader. If the key can access more than one Bundle team,
+also set `BUNDLE_TEAM_ID`; otherwise Roam selects the single available team.
+The Bundle key stays server-side. Instagram publishing accepts Reels/videos and
+images; Bundle's post status may remain processing briefly after Roam accepts it.
+Bundle post analytics are not currently synced into Roam; Roam's Instagram
+Insights still require its Meta OAuth connection.
+
 If both `INSTAGRAM_PUBLISHER_USERNAME` and `INSTAGRAM_PUBLISHER_PASSWORD` are
-set on the server, Instagram uploads use the version-pinned
+set on the server, Bundle is not configured, and no Meta OAuth account is
+connected, Instagram uploads use the version-pinned
 [`instagram-publisher`](https://github.com/yuvraj108c/instagram-publisher)
 package instead of Meta OAuth. Keep these values in server-side environment
 secrets only; never put them in browser code or chat. The package uses
@@ -242,10 +256,10 @@ publisher.
 ### Platform support
 
 Roam supports official OAuth connections, publishing and analytics for
-Instagram professional accounts, TikTok, and YouTube channels. The optional
-unofficial Instagram publisher uses server-side username/password environment
-variables; the official OAuth path does not. Threads, Facebook Pages, Pinterest
-and other platforms are not implemented yet; each needs its own official API
+Instagram professional accounts, TikTok, and YouTube channels. Instagram can
+use Bundle, Meta OAuth, or the optional unofficial username/password uploader;
+Bundle is preferred when `BUNDLE_APIKEY` is configured. Threads, Facebook Pages,
+Pinterest and other platforms are not implemented yet; each needs its own API
 adapter, OAuth scopes and provider-side app permissions.
 
 ***

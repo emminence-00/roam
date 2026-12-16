@@ -54,6 +54,10 @@ import {
   isInstagramPublisherConfigured,
   publishWithInstagramPublisher,
 } from "./instagram-publisher";
+import {
+  isBundleSocialConfigured,
+  publishToBundleInstagram,
+} from "./bundle";
 
 export const ALLOWED_PLATFORMS = ["instagram", "tiktok", "youtube"] as const;
 export type AllowedPlatform = (typeof ALLOWED_PLATFORMS)[number];
@@ -194,7 +198,8 @@ export async function getPlatformSetupStatus(
 export async function isPublishingConfigured(): Promise<boolean> {
   const setup = await getPlatformSetupStatus();
   return setup.some((status) => status.configured) ||
-    isInstagramPublisherConfigured();
+    isInstagramPublisherConfigured() ||
+    isBundleSocialConfigured();
 }
 
 /* ------------------------------------------------------------ connections */
@@ -513,6 +518,35 @@ export async function publishMedia(
   for (const platform of platforms) {
     try {
       if (platform === "instagram") {
+        if (isBundleSocialConfigured()) {
+          const result = await publishToBundleInstagram({
+            media: options.media,
+            mimeType:
+              options.mimeType ?? (options.isVideo ? "video/mp4" : "image/jpeg"),
+            caption: caption.slice(0, PLATFORM_META.instagram.captionLimit),
+            title: options.title,
+            isVideo: options.isVideo,
+            idempotencyKey: options.idempotencyKey,
+          });
+          if (result.warning) warnings.push(result.warning);
+          if (result.status && result.status !== "POSTED") {
+            warnings.push(
+              `Bundle accepted the Instagram post with status ${result.status}; publishing may still be in progress.`
+            );
+          }
+          results.push({
+            platform,
+            post_id: result.postId,
+            url: result.url,
+          });
+          raw.instagram = {
+            provider: "bundle-social",
+            bundlePostId: result.bundlePostId,
+            status: result.status,
+          };
+          continue;
+        }
+
         const publisherCredentials = getInstagramPublisherCredentials();
         const oauthConnection = await loadConnection("instagram");
         if (publisherCredentials && !oauthConnection) {

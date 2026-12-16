@@ -17,6 +17,13 @@ import {
 import { encryptSecret } from "@/lib/publishing/crypto";
 import { clientIdProblem, resolveAppBaseUrl } from "@/lib/publishing/config";
 import { isInstagramPublisherConfigured } from "@/lib/publishing/instagram-publisher";
+import {
+  createBundleInstagramPortalLink,
+  disconnectBundleInstagram,
+  getBundleInstagramAccount,
+  isBundleSocialConfigured,
+  resolveBundleTeamId,
+} from "@/lib/publishing/bundle";
 
 function requestAppBaseUrl(req: Request): string {
   const forwardedProto = req.headers.get("x-forwarded-proto");
@@ -51,8 +58,11 @@ export async function GET(req: Request) {
     resolveAppBaseUrl(origin),
   ]);
   const instagramPublisherConfigured = isInstagramPublisherConfigured();
+  const bundleConfigured = isBundleSocialConfigured();
   const configured =
-    setup.some((status) => status.configured) || instagramPublisherConfigured;
+    setup.some((status) => status.configured) ||
+    instagramPublisherConfigured ||
+    bundleConfigured;
 
   if (!configured) {
     return NextResponse.json({
@@ -72,6 +82,9 @@ export async function GET(req: Request) {
 
   try {
     const snapshot = await getProfileSnapshot();
+    const bundleInstagramAccount = bundleConfigured
+      ? await getBundleInstagramAccount(await resolveBundleTeamId())
+      : null;
 
     let tiktokSettings = null;
     const tiktokAccount = snapshot.accounts.find((a) => a.platform === "tiktok");
@@ -94,26 +107,51 @@ export async function GET(req: Request) {
       },
       platforms: ALLOWED_PLATFORMS.map((id) => {
         const account = snapshot.accounts.find((a) => a.platform === id) ?? null;
+        const usingBundle =
+          id === "instagram" && bundleConfigured;
         const usingInstagramPublisher =
           id === "instagram" &&
+          !usingBundle &&
           instagramPublisherConfigured &&
           !account?.connected;
+        const connectedAccount =
+          usingBundle && bundleInstagramAccount
+            ? {
+                platform: "instagram" as const,
+                connected: true,
+                accountId: bundleInstagramAccount.id,
+                handle: bundleInstagramAccount.username,
+                displayName: bundleInstagramAccount.displayName,
+                avatarUrl: bundleInstagramAccount.avatarUrl,
+                capabilities: ["publishing"],
+                reauthRequired: false,
+              }
+            : usingBundle
+              ? null
+              : account;
         return {
           ...PLATFORM_META[id],
-          connected: account?.connected ?? false,
-          account: usingInstagramPublisher ? null : account,
-          publisher: usingInstagramPublisher
-            ? "instagram-publisher"
-            : account?.connected
-              ? "meta-oauth"
-              : null,
+          connectHint: usingBundle
+            ? "Connect an Instagram professional account through Bundle. Roam will use Bundle to upload and publish Instagram posts."
+            : PLATFORM_META[id].connectHint,
+          connected: connectedAccount?.connected ?? false,
+          account: usingInstagramPublisher ? null : connectedAccount,
+          publisher: usingBundle
+            ? "bundle-social"
+            : usingInstagramPublisher
+              ? "instagram-publisher"
+              : account?.connected
+                ? "meta-oauth"
+                : null,
           ...(usingInstagramPublisher
             ? {
                 connectHint:
                   "An unofficial username/password uploader is configured as a fallback; connect a Meta OAuth account for supported publishing.",
               }
             : {}),
-          setup: setup.find((item) => item.platform === id) ?? null,
+          setup: usingBundle
+            ? null
+            : setup.find((item) => item.platform === id) ?? null,
           ...(id === "tiktok" ? { tiktok_settings: tiktokSettings } : {}),
         };
       }),
@@ -131,9 +169,19 @@ export async function GET(req: Request) {
             : "Could not read the stored platform connections",
         platforms: ALLOWED_PLATFORMS.map((id) => ({
           ...PLATFORM_META[id],
+          ...(id === "instagram" && bundleConfigured
+            ? {
+                connectHint:
+                  "Connect an Instagram professional account through Bundle. Roam will use Bundle to upload and publish Instagram posts.",
+                publisher: "bundle-social",
+              }
+            : {}),
           connected: false,
           account: null,
-          setup: setup.find((item) => item.platform === id) ?? null,
+          setup:
+            id === "instagram" && bundleConfigured
+              ? null
+              : setup.find((item) => item.platform === id) ?? null,
         })),
       },
       { status: 502 }
@@ -166,6 +214,21 @@ export async function POST(req: Request) {
           : origin
             ? `${origin}/?connected=${platform}`
             : undefined;
+      if (platform === "instagram" && isBundleSocialConfigured()) {
+        if (!baseUrl) {
+          throw new Error(
+            "Could not determine the app URL for Bundle's Instagram connection callback."
+          );
+        }
+        const redirect = new URL(baseUrl);
+        if (origin && redirect.origin !== origin) {
+          throw new Error(
+            "Bundle's Instagram connection callback must use this app's current origin."
+          );
+        }
+        const url = await createBundleInstagramPortalLink(redirect.toString());
+        return NextResponse.json({ platform, url, is_connect_page: false });
+      }
       const link = await startPlatformConnection(platform, baseUrl || undefined, origin);
       return NextResponse.json({
         platform,
@@ -176,7 +239,11 @@ export async function POST(req: Request) {
     }
 
     if (action === "disconnect") {
-      await disconnectPlatform(platform);
+      if (platform === "instagram" && isBundleSocialConfigured()) {
+        await disconnectBundleInstagram();
+      } else {
+        await disconnectPlatform(platform);
+      }
       return NextResponse.json({ platform, disconnected: true });
     }
 

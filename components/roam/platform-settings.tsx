@@ -49,7 +49,7 @@ interface PlatformInfo {
   connectHint: string;
   connected: boolean;
   account: PlatformAccount | null;
-  publisher?: "instagram-publisher" | "meta-oauth" | null;
+  publisher?: "bundle-social" | "instagram-publisher" | "meta-oauth" | null;
   setup: PlatformSetup | null;
   tiktok_settings?: {
     privacyLevels: TikTokPrivacyLevel[];
@@ -249,6 +249,17 @@ export function PlatformSettingsPanel({
   }
 
   async function disconnect(platform: SocialPlatform) {
+    if (
+      platform === "instagram" &&
+      data?.platforms.find((item) => item.id === platform)?.publisher ===
+        "bundle-social" &&
+      !window.confirm(
+        "Disconnecting Instagram in Bundle also removes it from Bundle's scheduled posts. Continue?"
+      )
+    ) {
+      return;
+    }
+
     setBusy(platform);
     try {
       const res = await fetch("/api/platforms", {
@@ -469,7 +480,9 @@ export function PlatformSettingsPanel({
                 {platform.publisher === "instagram-publisher"
                   ? "fallback configured"
                   : platform.connected
-                    ? "connected"
+                    ? platform.publisher === "bundle-social"
+                      ? "connected via Bundle"
+                      : "connected"
                     : "not connected"}
               </Badge>
               {platform.account?.reauthRequired && (
@@ -563,6 +576,7 @@ export function PlatformSettingsPanel({
             </div>
           )}
 
+          {platform.publisher !== "bundle-social" && (
           <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -758,6 +772,7 @@ export function PlatformSettingsPanel({
               </div>
             ) : null}
           </div>
+          )}
 
           {platform.account?.capabilities?.length ? (
             <p className="text-[10px] text-muted-foreground">
