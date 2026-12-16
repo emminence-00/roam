@@ -95,10 +95,12 @@ export async function GET(req: Request) {
       platforms: ALLOWED_PLATFORMS.map((id) => {
         const account = snapshot.accounts.find((a) => a.platform === id) ?? null;
         const usingInstagramPublisher =
-          id === "instagram" && instagramPublisherConfigured;
+          id === "instagram" &&
+          instagramPublisherConfigured &&
+          !account?.connected;
         return {
           ...PLATFORM_META[id],
-          connected: usingInstagramPublisher || (account?.connected ?? false),
+          connected: account?.connected ?? false,
           account: usingInstagramPublisher ? null : account,
           publisher: usingInstagramPublisher
             ? "instagram-publisher"
@@ -108,7 +110,7 @@ export async function GET(req: Request) {
           ...(usingInstagramPublisher
             ? {
                 connectHint:
-                  "Using the server-side instagram-publisher login. This is an unofficial integration; set both Instagram Publisher environment variables on the server.",
+                  "An unofficial username/password uploader is configured as a fallback; connect a Meta OAuth account for supported publishing.",
               }
             : {}),
           setup: setup.find((item) => item.platform === id) ?? null,

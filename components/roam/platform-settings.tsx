@@ -467,7 +467,7 @@ export function PlatformSettingsPanel({
                 className="text-[10px]"
               >
                 {platform.publisher === "instagram-publisher"
-                  ? "server uploader"
+                  ? "fallback configured"
                   : platform.connected
                     ? "connected"
                     : "not connected"}
