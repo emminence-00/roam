@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getSettings, listCampaigns } from "@/lib/db";
+import { getSettings, listCampaigns, listToolResults, saveToolResult } from "@/lib/db";
 import { brandBrief } from "@/lib/creative/brand";
 import { generateStrictJson } from "@/lib/llm";
 import type {
@@ -280,10 +280,38 @@ export async function POST(req: Request) {
           : fallbackPlan(campaigns, pillars, cta, days, perDay),
     };
 
+    await saveToolResult("content_plan", {
+      plan,
+      campaign_id: requestedCampaign,
+    });
+
     return NextResponse.json({ plan });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Could not build a plan" },
+      { status: 500 }
+    );
+  }
+}
+
+/** Returns the most recently generated content plan and any slots consumed by Roam. */
+export async function GET() {
+  try {
+    const results = await listToolResults(100);
+    const latestPlanRow = results.find(
+      (row) => row.source === "content_plan" && row.payload?.plan
+    );
+    const consumedSlotIds = results
+      .filter((row) => row.source === "content_plan_consumption" && typeof row.payload?.slot_id === "string")
+      .map((row) => String(row.payload.slot_id));
+
+    return NextResponse.json({
+      plan: (latestPlanRow?.payload?.plan as ContentPlan | undefined) ?? null,
+      consumed_slot_ids: [...new Set(consumedSlotIds)],
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Could not load plan" },
       { status: 500 }
     );
   }

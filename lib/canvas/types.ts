@@ -25,6 +25,14 @@ export type CanvasBlock =
   | { kind: "steps"; steps: CanvasStep[] }
   | { kind: "creative"; creative: Creative; campaign: Campaign | null }
   | { kind: "vision"; notes: VisionNotes }
+  | {
+      kind: "video_progress";
+      creativeId: string;
+      stage: "preparing" | "rendering" | "audio" | "done" | "error";
+      detail: string;
+      progress?: number;
+      shots?: string[];
+    }
   | { kind: "questions"; intro: string; questions: CanvasQuestion[]; submitLabel?: string }
   | { kind: "error"; message: string };
 

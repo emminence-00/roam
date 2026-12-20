@@ -21,7 +21,7 @@ import { generateProductMotionClip } from "@/lib/creative/generative-video";
 import { formatForPlatform, renderCreativeAd } from "@/lib/creative/render";
 import { renderCreativeReel } from "@/lib/creative/video";
 import { generateStrictJson } from "@/lib/llm";
-import type { CanvasEvent, CanvasMessage, CanvasStep } from "@/lib/canvas/types";
+import type { CanvasBlock, CanvasEvent, CanvasMessage, CanvasStep } from "@/lib/canvas/types";
 import type { Asset, Creative, SocialPlatform } from "@/lib/types";
 import type { VisionNotes } from "@/lib/creative/engine";
 
@@ -91,6 +91,14 @@ async function decideRequestIntent(
   throw new Error("The agent returned an invalid request decision. Please try again.");
 }
 
+function isLegacyDemoBrand(profile: Record<string, unknown> | null | undefined, instruction?: string): boolean {
+  if (!profile) return false;
+  const text = [profile.name, profile.positioning, profile.audience].filter(Boolean).join(" ");
+  const isCoffeeDemo = /indie coffee gear|home espresso rituals|northline coffee|espresso/i.test(text);
+  if (!isCoffeeDemo) return false;
+  return !/coffee|espresso|roast|barista|cafe/i.test(instruction ?? "");
+}
+
 function researchNiche(settingsNiche: string | null | undefined, vision: VisionNotes | null, productName: string): string {
   const configured = (settingsNiche ?? "").trim();
   // Ignore the accidental demo default seeded by older Roam versions.
@@ -127,7 +135,7 @@ function productNameAnswerFrom(instruction: string): string | null {
 }
 
 function isQuestionnaireResponse(instruction: string): boolean {
-  return /(?:^|\n)\s*(?:What is the product or brand name|Who is the target audience|What is the main offer or campaign goal|Which platforms should we target|What should this video focus on or what question should it answer|Which platform should it be made for)\?/im.test(
+  return /(?:^|\n)\s*(?:What is the product or brand name|Who is the target audience|What is the main offer or campaign goal|Which platforms should we target|What should this video focus on or what question should it answer|Which platform should it be made for|Which platforms should these videos be made for)\?/im.test(
     instruction
   );
 }
@@ -142,7 +150,7 @@ function answerForQuestion(instruction: string, prompt: string): string {
 
 function videoIntakeAnswers(
   instruction: string | undefined
-): { focus: string; platform: SocialPlatform } | null {
+): { focus: string; platforms: SocialPlatform[] } | null {
   if (!instruction) return null;
   const focus = answerForQuestion(
     instruction,
@@ -150,11 +158,23 @@ function videoIntakeAnswers(
   );
   const platformAnswer = answerForQuestion(
     instruction,
+    "Which platforms should these videos be made for?"
+  );
+  const mentioned = (["instagram", "tiktok", "youtube"] as SocialPlatform[]).filter(
+    (platform) => platformAnswer.toLowerCase().includes(platform)
+  );
+  if (!focus) return null;
+  // Older conversations used a single-platform prompt; keep accepting it.
+  const legacyAnswer = answerForQuestion(
+    instruction,
     "Which platform should it be made for?"
   );
-  const platform = platformAnswer.match(/^(instagram|tiktok|youtube)\b/i)?.[1]?.toLowerCase();
-  if (!focus || !platform) return null;
-  return { focus, platform: platform as SocialPlatform };
+  const legacy = (["instagram", "tiktok", "youtube"] as SocialPlatform[]).find(
+    (platform) => legacyAnswer.toLowerCase().startsWith(platform)
+  );
+  const platforms = mentioned.length ? mentioned : legacy ? [legacy] : [];
+  if (!platforms.length) return null;
+  return { focus, platforms };
 }
 
 function isExplicitProductionRequest(instruction: string): boolean {
@@ -172,15 +192,58 @@ function isExplicitProductionRequest(instruction: string): boolean {
 /**
  * Chooses where the ad should run.
  *
- * When the user requests one video, the pipeline asks them to pick its
- * platform. For image-ad batches, retain the automatic platform selection.
+ * Picks the platforms named in the request; otherwise defaults to a sensible
+ * short-form set based on the supplied media (video can go to YouTube too).
  */
-function choosePlatforms(instruction: string | undefined): SocialPlatform[] {
-  // One post per run. Use the platform named in the request, else Instagram.
-  const mention = (instruction ?? "")
-    .match(/\b(instagram|tiktok|youtube)\b/i)?.[1]
-    ?.toLowerCase();
-  return [(mention as SocialPlatform | undefined) ?? "instagram"];
+function choosePlatforms(
+  instruction: string | undefined,
+  requested: string[] | undefined,
+  hasVideoAsset: boolean
+): SocialPlatform[] {
+  const allowed: SocialPlatform[] = ["instagram", "tiktok", "youtube"];
+  const fromRequest = (requested ?? [])
+    .map((value) => value.toLowerCase().trim())
+    .filter((value): value is SocialPlatform => (allowed as string[]).includes(value));
+  if (fromRequest.length > 0) return [...new Set(fromRequest)].slice(0, 3);
+
+  const mentions = (instruction ?? "").toLowerCase();
+  const mentioned = allowed.filter((platform) => mentions.includes(platform));
+  if (mentioned.length > 0) return mentioned.slice(0, 3);
+
+  // Default: build the core short-form deliverables. YouTube is included when
+  // footage was supplied, since it's the natural home for video.
+  return hasVideoAsset ? ["instagram", "tiktok", "youtube"] : ["instagram", "tiktok"];
+}
+
+/** Bounded parallelism keeps concurrent Remotion renders from thrashing CPUs. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (true) {
+        const index = cursor++;
+        if (index >= items.length) return;
+        results[index] = await fn(items[index], index);
+      }
+    })
+  );
+  return results;
+}
+
+function videoProgressBlock(
+  creativeId: string,
+  stage: "preparing" | "rendering" | "audio" | "done" | "error",
+  detail: string,
+  shots: string[],
+  progress?: number
+): CanvasBlock {
+  return { kind: "video_progress", creativeId, stage, detail, shots, progress };
 }
 
 /**
@@ -324,15 +387,25 @@ export async function POST(req: Request) {
             "running"
           );
           let vision: VisionNotes | null = null;
+          let visionWarning: string | null = null;
           try {
             vision = await analyzeAssets(assets);
           } catch (error) {
-            throw new Error(error instanceof Error ? error.message : "Uploaded media could not be analyzed.");
+            // A transient upstream vision outage should not kill the run:
+            // keep the upload, tell the user, and continue with the brief.
+            visionWarning = error instanceof Error ? error.message : "Uploaded media could not be analyzed.";
           }
           const combinedSummary = vision?.product_summary ?? "";
           if (vision) {
             pushStep("vision", "Look at the media", combinedSummary.slice(0, 120), "done");
             send({ type: "block", messageId, block: { kind: "vision", notes: vision } });
+          } else if (visionWarning) {
+            pushStep(
+              "vision",
+              "Look at the media",
+              `Vision provider temporarily unavailable, continuing without image analysis: ${visionWarning.slice(0, 180)}`,
+              "skipped"
+            );
           } else {
             pushStep("vision", "Look at the media", "No vision analysis available for the supplied files", "skipped");
           }
@@ -449,11 +522,15 @@ export async function POST(req: Request) {
         // notes. Otherwise a follow-up upload can silently reuse the old
         // product analysis and never dispatch the new image to the model.
         let vision: VisionNotes | null = null;
+        let visionWarning: string | null = null;
         if (assets.length) {
           try {
             vision = await analyzeAssets(assets);
           } catch (error) {
-            throw new Error(error instanceof Error ? error.message : "Uploaded media could not be analyzed.");
+            visionWarning = error instanceof Error ? error.message : "Uploaded media could not be analyzed.";
+            // Reuse the campaign's earlier analysis when the live vision
+            // models are momentarily unavailable.
+            vision = parseVisionNotes(campaign.notes);
           }
         } else {
           vision = parseVisionNotes(campaign.notes);
@@ -483,9 +560,11 @@ export async function POST(req: Request) {
           pushStep(
             "vision",
             "Look at the media",
-            asset
-              ? "No vision analysis available for this file"
-              : "Skipped, no media attached",
+            visionWarning
+              ? `Vision provider temporarily unavailable, continuing from the brief: ${visionWarning.slice(0, 180)}`
+              : asset
+                ? "No vision analysis available for this file"
+                : "Skipped, no media attached",
             "skipped"
           );
         }
@@ -503,7 +582,7 @@ export async function POST(req: Request) {
             messageId,
             block: {
               kind: "questions",
-              intro: "I’ll make exactly one video. Tell me what it should focus on so the title is clear and relevant, and choose one platform.",
+              intro: "Tell me what the videos should focus on and which platforms to build for. Each platform gets its own format and edit.",
               questions: [
                 {
                   id: "video_focus",
@@ -519,12 +598,13 @@ export async function POST(req: Request) {
                 },
                 {
                   id: "video_platform",
-                  prompt: "Which platform should it be made for?",
+                  prompt: "Which platforms should these videos be made for?",
                   options: ["Instagram", "TikTok", "YouTube"],
                   required: true,
+                  multiSelect: true,
                 },
               ],
-              submitLabel: "Create One Video",
+              submitLabel: "Build the videos",
             },
           });
           send({ type: "done", messageId });
@@ -540,10 +620,14 @@ export async function POST(req: Request) {
           "running"
         );
 
+        const hasVideoAsset = assets.some((item) => item.kind === "video");
         const platforms = videoAnswers
-          ? [videoAnswers.platform]
-          : choosePlatforms(body.instruction);
-        const variants = 1;
+          ? videoAnswers.platforms
+          : choosePlatforms(body.instruction, body.platforms, hasVideoAsset);
+        const variants = Math.max(
+          1,
+          Math.min(3, videoAnswers ? 1 : Number(body.variants) || 1)
+        );
         let trendContext: NonNullable<Parameters<typeof generateCreatives>[0]["trendContext"]> = [];
         let trendBrief = "";
         let marketBrief = "";
@@ -634,7 +718,7 @@ export async function POST(req: Request) {
           variantsPerPlatform: variants,
           extraNotes: [
             videoAnswers
-              ? `Create one video for ${videoAnswers.platform}. Focus: ${videoAnswers.focus}.`
+              ? `Create a distinct platform-native video for each of: ${videoAnswers.platforms.join(", ")}. Focus: ${videoAnswers.focus}.`
               : enrichedInstruction || body.instruction,
             trendBrief,
             marketBrief,
@@ -642,8 +726,12 @@ export async function POST(req: Request) {
           trendContext,
           vision,
           lockedStyle: vision?.suggested_style,
-          brandContext: brandBrief(settings.brand_profile),
-          brand: settings.brand_profile,
+          brandContext: isLegacyDemoBrand(settings.brand_profile as Record<string, unknown>, body.instruction)
+            ? ""
+            : brandBrief(settings.brand_profile),
+          brand: isLegacyDemoBrand(settings.brand_profile as Record<string, unknown>, body.instruction)
+            ? {}
+            : settings.brand_profile,
         });
 
         const scored = creatives
@@ -713,21 +801,24 @@ export async function POST(req: Request) {
         const productionCreatives: Creative[] = [];
         const imageAssets = assets.filter((item) => item.kind === "image");
         const videoAssets = assets.filter((item) => item.kind === "video");
-        let creativeRenderIndex = 0;
         // One billed generative hero clip per run, reused as source footage for
-        // the variant edits. Raw uploaded video always takes precedence.
-        let generatedMotionAsset: import("@/lib/types").Asset | null | undefined;
-        for (const creative of creatives) {
+        // the variant edits. A shared promise prevents parallel renders from
+        // each starting a duplicate provider job.
+        let generatedMotionPromise: Promise<import("@/lib/types").Asset | null> | null = null;
+        const maxParallelRenders = Math.max(
+          1,
+          Math.min(3, Number(process.env.ROAM_MAX_PARALLEL_RENDERS) || 2)
+        );
+        await mapWithConcurrency(creatives, maxParallelRenders, async (creative, index) => {
           try {
             const imageAsset = imageAssets.length
-              ? imageAssets[creativeRenderIndex % imageAssets.length]
+              ? imageAssets[index % imageAssets.length]
               : asset?.kind === "image" ? asset : null;
             const productAsset = imageAsset ?? asset ??
               (creative.asset_id ? await getAsset(creative.asset_id) : null);
             const rawFootage = videoAssets.length
-              ? videoAssets[creativeRenderIndex % videoAssets.length]
+              ? videoAssets[index % videoAssets.length]
               : null;
-            creativeRenderIndex += 1;
 
             // The reel is the one deliverable. Its end card is composited inside
             // the reel pipeline, so no separate still is rendered up front.
@@ -738,36 +829,76 @@ export async function POST(req: Request) {
             // is billed; without it Roam assembles the user's footage locally.
             let reelSource = rawFootage ?? productAsset;
             if (!rawFootage && productAsset?.kind === "image" && process.env.ROAM_GENERATIVE_VIDEO_ENABLED === "true") {
-              try {
-                if (generatedMotionAsset === undefined) {
-                  generatedMotionAsset = await generateProductMotionClip(creative, campaign, productAsset);
-                }
-                reelSource = generatedMotionAsset ?? productAsset;
-              } catch (generationError) {
-                generatedMotionAsset = null;
-                renderErrors.push(generationError instanceof Error ? generationError.message : "Generative video failed");
+              if (!generatedMotionPromise) {
+                generatedMotionPromise = generateProductMotionClip(creative, campaign, productAsset)
+                  .catch((generationError: unknown) => {
+                    renderErrors.push(
+                      generationError instanceof Error ? generationError.message : "Generative video failed"
+                    );
+                    return null;
+                  });
               }
+              reelSource = (await generatedMotionPromise) ?? productAsset;
             }
+            const generatedMotionAsset = generatedMotionPromise
+              ? await generatedMotionPromise
+              : null;
+
+            const videoFormat = creative.platform === "youtube" ? "landscape" : "story";
+            const shots = (creative.payload.scene_plan ?? [])
+              .slice(0, 6)
+              .map((scene) => scene.shot?.trim() || scene.overlay?.trim() || "Shot");
+            let lastProgressStage = "";
+            let lastProgressPercent = -1;
+            const pushVideoProgress = (
+              stage: "preparing" | "rendering" | "audio" | "done" | "error",
+              detail: string,
+              progress?: number
+            ) => {
+              const percent = Math.round((progress ?? 0) * 100);
+              if (stage === lastProgressStage && percent - lastProgressPercent < 5) return;
+              lastProgressStage = stage;
+              lastProgressPercent = percent;
+              send({
+                type: "block",
+                messageId,
+                block: videoProgressBlock(creative.id, stage, detail, shots, progress),
+              });
+            };
 
             // Every concept gets a platform-specific MP4 cut. Raw uploaded footage
             // is preferred; otherwise the optional image-to-video provider is used,
             // then the local motion-graphics renderer is the honest fallback.
             try {
+              pushVideoProgress("preparing", "Preparing the storyboard frames", 0.05);
               const reel = await renderCreativeReel(
                 updated,
                 campaign,
                 reelSource,
                 {
-                  // This pipeline creates short-form vertical content on all
-                  // three platforms, including YouTube Shorts.
-                  format: "story",
+                  format: videoFormat,
                   style: vision?.suggested_style,
+                  assets: [
+                    ...(generatedMotionAsset ? [generatedMotionAsset] : []),
+                    ...assets,
+                  ],
+                  brandColors: vision?.dominant_colors,
+                  onProgress: (stage, progress) => {
+                    const details: Record<typeof stage, string> = {
+                      preparing: "Preparing media and narration",
+                      rendering: "Compositing the Remotion frames",
+                      audio: "Mixing voiceover, music and sound",
+                      done: "Finalizing the MP4",
+                    };
+                    pushVideoProgress(stage, details[stage], progress);
+                  },
                 }
               );
               updated = reel.creative;
               if (updated.payload.production_qa) qualityReports.push(updated.payload.production_qa);
               reels += 1;
             } catch (reelError) {
+              pushVideoProgress("error", "Video render failed; falling back to a still");
               renderErrors.push(reelError instanceof Error ? reelError.message : "Video render failed");
               // Only when the video fails: render a still so the card is not empty.
               try {
@@ -797,7 +928,7 @@ export async function POST(req: Request) {
               err instanceof Error ? err.message : "Unknown render error"
             );
           }
-        }
+        });
 
         pushStep(
           "render",

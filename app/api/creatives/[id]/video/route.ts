@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAsset, getCampaign, getCreative } from "@/lib/db";
+import { getAsset, getCampaign, getCreative, listAssets } from "@/lib/db";
 import { renderCreativeReel, type VideoFormat } from "@/lib/creative/video";
 import type { AdStyle } from "@/lib/types";
 
@@ -33,13 +33,18 @@ export async function POST(
       return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
     }
 
-    const productAsset = creative.asset_id
-      ? await getAsset(creative.asset_id)
-      : null;
+    const [productAsset, campaignAssets] = await Promise.all([
+      creative.asset_id ? getAsset(creative.asset_id) : Promise.resolve(null),
+      listAssets(campaign.id),
+    ]);
+    const sourceAssets = campaignAssets.filter(
+      (item) => !item.filename.startsWith("reel-") && !item.filename.startsWith("ad-")
+    );
 
     const result = await renderCreativeReel(creative, campaign, productAsset, {
       format,
       style,
+      assets: sourceAssets,
       origin: new URL(req.url).origin,
     });
 

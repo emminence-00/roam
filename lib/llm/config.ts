@@ -1,6 +1,6 @@
 import { getSettings } from "@/lib/db";
 import type { LlmProviderId, ModelConfig } from "@/lib/types";
-import { PROVIDER_DEFAULTS, findModel } from "./catalog";
+import { PROVIDER_DEFAULTS, GEMINI_VISION_FALLBACKS, findModel } from "./catalog";
 
 export interface ResolvedModelConfig extends ModelConfig {
   /** Where the effective values came from. */
@@ -42,13 +42,17 @@ function detectProvider(): LlmProviderId {
   return "nvidia";
 }
 
-function configuredEnvProvider(): LlmProviderId | null {
-  return envProvider() ?? (
-    process.env.GEMINI_API_KEY?.trim() ? "gemini" :
-    process.env.NVIDIA_API_KEY?.trim() ? "nvidia" :
-    process.env.ANTHROPIC_API_KEY?.trim() ? "anthropic" :
-    process.env.OPENAI_COMPATIBLE_API_KEY?.trim() ? "openai-compatible" : null
-  );
+function hasProviderKey(provider: LlmProviderId): boolean {
+  switch (provider) {
+    case "gemini":
+      return Boolean(process.env.GEMINI_API_KEY?.trim());
+    case "nvidia":
+      return Boolean(process.env.NVIDIA_API_KEY?.trim());
+    case "anthropic":
+      return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+    case "openai-compatible":
+      return Boolean(process.env.OPENAI_COMPATIBLE_API_KEY?.trim());
+  }
 }
 
 function envModel(provider: LlmProviderId, role: "agent" | "vision"): string | undefined {
@@ -76,8 +80,7 @@ function clampNumber(value: number, min: number, max: number): number {
 /**
  * Effective model configuration.
  *
- * Priority: explicit environment variables → saved UI settings → provider defaults.
- * This lets deployment operators override stale persisted model selections.
+ * Priority: explicit LLM_PROVIDER / model env vars → saved UI settings (when its key is configured) → auto-detected provider defaults.
  */
 export async function resolveModelConfig(): Promise<ResolvedModelConfig> {
   if (cached && cached.expiresAt > Date.now()) return cached.config;
@@ -90,57 +93,63 @@ export async function resolveModelConfig(): Promise<ResolvedModelConfig> {
     stored = null;
   }
 
-  // Explicit environment configuration wins over stale values saved in the UI.
-  // This makes .env.local the reliable deployment/runtime override.
-  const environmentProvider = configuredEnvProvider();
-  const provider = environmentProvider ?? stored?.provider ?? detectProvider();
+  const explicitEnvProvider = envProvider();
+  const storedProvider =
+    stored?.provider && isProviderId(stored.provider) && hasProviderKey(stored.provider)
+      ? stored.provider
+      : null;
+  const provider = explicitEnvProvider ?? storedProvider ?? detectProvider();
   const defaults = PROVIDER_DEFAULTS[provider];
   const environmentAgentModel = envModel(provider, "agent");
   const environmentVisionModel = envModel(provider, "vision");
-  const storedVisionModel = stored?.vision_model?.trim();
+  const storedVisionModel = stored?.provider === provider ? stored?.vision_model?.trim() : undefined;
   const storedVisionWasOldDefault =
     provider === "nvidia" &&
     Boolean(storedVisionModel && LEGACY_NVIDIA_VISION_MODELS.has(storedVisionModel));
 
-  const agentModel = environmentAgentModel ||
-    (environmentProvider ? defaults.agentModel : stored?.agent_model?.trim() || defaults.agentModel);
+  const agentModel =
+    environmentAgentModel ||
+    (stored?.provider === provider ? stored?.agent_model?.trim() : undefined) ||
+    defaults.agentModel;
 
-  const jsonModel = environmentAgentModel ||
-    (environmentProvider ? agentModel : stored?.json_model?.trim() || agentModel);
+  const jsonModel =
+    environmentAgentModel ||
+    (stored?.provider === provider ? stored?.json_model?.trim() : undefined) ||
+    agentModel;
 
-  const visionModel = environmentVisionModel ||
-    (environmentProvider
-      ? defaults.visionModel
-      : storedVisionWasOldDefault
-        ? defaults.visionModel
-        : storedVisionModel || defaults.visionModel);
+  const visionModel =
+    environmentVisionModel ||
+    (storedVisionWasOldDefault ? defaults.visionModel : storedVisionModel) ||
+    defaults.visionModel;
 
   const storedFallbacks = Array.isArray(stored?.fallback_models)
     ? stored.fallback_models.map((m) => String(m).trim()).filter(Boolean)
     : [];
-  // When a second provider has a key in the environment, use it as an automatic
-  // fallback so one flaky hosted model (common with free NIM tiers) does not
-  // take down vision or JSON generation.
   const autoFallbacks: string[] = [];
-  if (provider === "gemini" && process.env.NVIDIA_API_KEY?.trim()) {
-    autoFallbacks.push(
-      process.env.NVIDIA_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.agentModel,
-      process.env.NVIDIA_VISION_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.visionModel
-    );
-  } else if (
-    provider !== "anthropic" &&
-    provider !== "gemini" &&
-    process.env.ANTHROPIC_API_KEY?.trim()
-  ) {
+  if (process.env.ANTHROPIC_API_KEY?.trim() && provider !== "anthropic") {
     autoFallbacks.push(PROVIDER_DEFAULTS.anthropic.agentModel);
   }
-  if (provider === "anthropic" && process.env.NVIDIA_API_KEY?.trim()) {
-    autoFallbacks.push(PROVIDER_DEFAULTS.nvidia.visionModel, PROVIDER_DEFAULTS.nvidia.agentModel);
+  if (process.env.NVIDIA_API_KEY?.trim()) {
+    if (provider !== "nvidia") {
+      autoFallbacks.push(
+        process.env.NVIDIA_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.agentModel,
+        process.env.NVIDIA_VISION_MODEL?.trim() || PROVIDER_DEFAULTS.nvidia.visionModel
+      );
+    }
+    autoFallbacks.push("nvidia/nemotron-3.5-super-vl-120b-a12b");
   }
-  const fallbackModels =
-    provider === "gemini"
-      ? [...new Set(autoFallbacks)].slice(0, 4)
-      : [...new Set([...storedFallbacks, ...autoFallbacks])].slice(0, 4);
+  if (process.env.GEMINI_API_KEY?.trim()) {
+    if (provider !== "gemini") {
+      autoFallbacks.push(PROVIDER_DEFAULTS.gemini.agentModel);
+    }
+    // Same-family vision backups: one Gemini model being overloaded (503)
+    // does not mean the others are.
+    autoFallbacks.push(...GEMINI_VISION_FALLBACKS);
+  }
+
+  const fallbackModels = [
+    ...new Set([...storedFallbacks, ...autoFallbacks]),
+  ].slice(0, 6);
 
   const config: ResolvedModelConfig = {
     provider,
@@ -150,9 +159,12 @@ export async function resolveModelConfig(): Promise<ResolvedModelConfig> {
     temperature: clampNumber(stored?.temperature ?? 0.7, 0, 2),
     max_tokens: clampNumber(stored?.max_tokens ?? 1800, 256, 32000),
     fallback_models: fallbackModels,
-    source: environmentProvider || environmentAgentModel || environmentVisionModel
-      ? "env"
-      : stored ? "settings" : "default",
+    source:
+      explicitEnvProvider || environmentAgentModel || environmentVisionModel
+        ? "env"
+        : storedProvider
+          ? "settings"
+          : "default",
   };
 
   cached = { config, expiresAt: Date.now() + CACHE_TTL_MS };

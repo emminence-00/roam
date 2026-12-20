@@ -17,6 +17,7 @@ import type { ResolvedModelConfig } from "./config";
 import { anthropicComplete } from "./providers/anthropic";
 import { geminiComplete } from "./providers/gemini";
 import { nvidiaCompatibleComplete, nvidiaComplete } from "./providers/nvidia";
+import { LlmHttpError } from "./providers/openai-compatible";
 import type { LlmRequest, LlmTurn } from "./types";
 
 export * from "./types";
@@ -52,9 +53,24 @@ async function runModel(model: string, request: LlmRequest): Promise<LlmTurn> {
   }
 }
 
+/** Upstream statuses that usually clear on their own within seconds/minutes. */
+const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+function isRetryableProviderError(err: unknown): boolean {
+  return err instanceof LlmHttpError && RETRYABLE_STATUSES.has(err.status);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Run a request against the primary model, falling back to configured
  * alternatives when the provider errors out (rate limit, outage, bad key).
+ *
+ * Each model is tried once up front so a single overloaded model never adds
+ * latency. If every attempt failed with a transient status (429/5xx), the
+ * transient ones are retried once after a short pause before giving up.
  */
 async function withFallbacks<T>(
   primaryModel: string,
@@ -63,18 +79,38 @@ async function withFallbacks<T>(
 ): Promise<T> {
   const attempts = [primaryModel, ...fallbackModels.filter((m) => m && m !== primaryModel)];
   const errors: string[] = [];
+  const transientModels: string[] = [];
 
-  for (const model of attempts) {
+  const tryModel = async (model: string): Promise<{ ok: true; value: T } | { ok: false }> => {
     try {
-      return await run(model);
+      return { ok: true, value: await run(model) };
     } catch (err) {
       errors.push(
         `${model}: ${err instanceof Error ? err.message : "unknown error"}`
       );
+      if (isRetryableProviderError(err)) transientModels.push(model);
+      return { ok: false };
+    }
+  };
+
+  for (const model of attempts) {
+    const result = await tryModel(model);
+    if (result.ok) return result.value;
+  }
+
+  if (transientModels.length > 0) {
+    await sleep(1200);
+    for (const model of [...new Set(transientModels)]) {
+      const result = await tryModel(model);
+      if (result.ok) return result.value;
     }
   }
 
-  throw new Error(`All model attempts failed -> ${errors.join(" | ")}`);
+  const hint =
+    transientModels.length > 0
+      ? "The model providers are temporarily overloaded or unavailable upstream (HTTP 429/5xx). Your API keys and files are fine; wait a minute and retry. "
+      : "";
+  throw new Error(`All model attempts failed -> ${hint}${errors.join(" | ")}`);
 }
 
 function extractJsonString(raw: string): string {

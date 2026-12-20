@@ -28,6 +28,16 @@ const NVIDIA_VISION_DEFAULT = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning";
 const NVIDIA_TEXT_DEFAULT = "nvidia/nemotron-3.5-lightning-30b-a3b";
 
 /**
+ * Vision-capable Gemini models to try when the configured one is overloaded.
+ * Hosted Gemini models hit 503 ("high demand") independently, so a different
+ * model in the same family usually still answers.
+ */
+export const GEMINI_VISION_FALLBACKS = [
+  "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
+] as const;
+
+/**
  * Catalog of models Roam can use.
  *
  * NVIDIA entries target the hosted NIM API (https://integrate.api.nvidia.com/v1),
@@ -215,6 +225,24 @@ export const MODEL_CATALOG: ModelDescriptor[] = [
     provider: "gemini",
     label: "Gemini 4 Hydrogen",
     description: "Fast multimodal model for agentic and everyday workflows.",
+    capabilities: { tools: true, json: true, vision: true, reasoning: true },
+    contextWindow: 1048576,
+    defaultMaxTokens: 8192,
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    provider: "gemini",
+    label: "Gemini 3.1 Flash Lite",
+    description: "Lightweight multimodal model. Used when larger Gemini models are overloaded.",
+    capabilities: { tools: true, json: true, vision: true, reasoning: false },
+    contextWindow: 1048576,
+    defaultMaxTokens: 8192,
+  },
+  {
+    id: "gemini-3.8-flash",
+    provider: "gemini",
+    label: "Gemini 3.8 Flash",
+    description: "Multimodal model with a separate capacity pool from Gemini 4.",
     capabilities: { tools: true, json: true, vision: true, reasoning: true },
     contextWindow: 1048576,
     defaultMaxTokens: 8192,

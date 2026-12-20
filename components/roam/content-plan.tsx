@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { CalendarDays, Loader2, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -75,6 +75,23 @@ export function ContentPlanDialog({
   const [perDay, setPerDay] = useState(1);
   const [loading, setLoading] = useState(false);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
+  const [consumedIds, setConsumedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    fetch("/api/agent/plan", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { plan?: ContentPlan | null; consumed_slot_ids?: string[] } | null) => {
+        if (!active || !data) return;
+        if (data.plan) setPlan(data.plan);
+        setConsumedIds(new Set(data.consumed_slot_ids ?? []));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   async function generate() {
     setLoading(true);
@@ -93,6 +110,7 @@ export function ContentPlanDialog({
         throw new Error(data.error ?? "Could not build a plan");
       }
       setPlan(data.plan);
+      setConsumedIds(new Set());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Plan failed");
     } finally {
@@ -202,6 +220,11 @@ export function ContentPlanDialog({
                           <span className="truncate text-[10px] text-muted-foreground">
                             {slot.campaign_name}
                           </span>
+                        )}
+                        {consumedIds.has(slot.id) && (
+                          <Badge variant="outline" className="ml-auto text-[10px]">
+                            Drafted by Roam
+                          </Badge>
                         )}
                       </div>
                       <p className="mt-1 text-xs font-medium">{slot.hook}</p>

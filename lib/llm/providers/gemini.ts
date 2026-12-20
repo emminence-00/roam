@@ -1,4 +1,5 @@
 import type { LlmMessage, LlmRequest, LlmTurn } from "../types";
+import { LlmHttpError } from "./openai-compatible";
 
 const GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -91,8 +92,9 @@ export async function geminiComplete(
   if (!response.ok) {
     const errorBody = await response.text();
     const safeBody = errorBody.replaceAll(apiKey, "[redacted]").slice(0, 600);
-    throw new Error(
-      `Gemini request failed (${response.status}): ${safeBody || response.statusText}`
+    throw new LlmHttpError(
+      `Gemini request failed (${response.status}): ${safeBody || response.statusText}`,
+      response.status
     );
   }
 

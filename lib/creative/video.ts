@@ -10,6 +10,7 @@ import {
 } from "@remotion/vercel";
 import {
   isR2Configured,
+  localAssetPath,
   probeMediaDuration,
   readAssetBytes,
   runFfmpeg,
@@ -31,23 +32,55 @@ import {
   REEL_FPS,
   REEL_MAX_SCENE_FRAMES,
   REEL_MIN_SCENE_FRAMES,
-  REEL_SCENE_COUNT,
   REEL_TRANSITION_DURATION_IN_FRAMES,
   reelDuration,
 } from "../../remotion/config";
 import type {
+  ReelCreativeFormat,
   ReelProps,
   ReelScene,
+  ReelVisualStyle,
   SceneLayout,
   SceneMotion,
   SceneTransition,
 } from "../../remotion/types";
-import type { AdStyle, Asset, Campaign, Creative } from "@/lib/types";
+import type {
+  AdStyle,
+  Asset,
+  Campaign,
+  Creative,
+  ProductionQualityReport,
+  RenderedAudioMode,
+} from "@/lib/types";
 import sharp from "sharp";
 
 export type VideoFormat = "story" | "landscape";
 
 const REMOTION_BUNDLE_DIR = join(process.cwd(), ".remotion", "bundle");
+
+type RenderProfile = {
+  scale: number;
+  crf: number;
+  preset: "ultrafast" | "veryfast" | "fast";
+  concurrency: number;
+};
+
+/**
+ * Fast is the default: short-form exports are viewed on phones, so a modest
+ * downscale and a cheap x264 pass cut render time substantially. Set
+ * ROAM_RENDER_QUALITY=balanced|high when full-resolution output is needed.
+ */
+function renderProfile(): RenderProfile {
+  const cpuConcurrency = Math.max(2, Math.min(6, Math.floor(cpus().length / 2)));
+  const configuredConcurrency = Number(process.env.ROAM_RENDER_CONCURRENCY);
+  const concurrency = Number.isFinite(configuredConcurrency) && configuredConcurrency > 0
+    ? Math.max(1, Math.min(12, Math.floor(configuredConcurrency)))
+    : cpuConcurrency;
+  const mode = process.env.ROAM_RENDER_QUALITY?.toLowerCase();
+  if (mode === "high") return { scale: 1, crf: 21, preset: "fast", concurrency };
+  if (mode === "balanced") return { scale: 0.9, crf: 23, preset: "veryfast", concurrency };
+  return { scale: 0.8, crf: 26, preset: "ultrafast", concurrency };
+}
 
 function parseScript(script: string | undefined): string[] {
   if (!script) return [];
@@ -60,31 +93,71 @@ function parseScript(script: string | undefined): string[] {
         .trim()
     )
     .filter(Boolean)
-    .slice(0, 4);
+    .slice(0, 6);
 }
 
 function extractScenes(creative: Creative, campaign: Campaign): ReelScene[] {
   const payload = creative.payload;
   const script = parseScript(payload.script);
-  const plans = payload.scene_plan?.slice(0, 4) ?? [];
-  const fallbackHeadlines = [
-    payload.tease || payload.hook || script[0] || campaign.product_name,
-    payload.reveal || payload.on_screen_text?.[0] || script[1] || campaign.product_name,
-    payload.on_screen_text?.[1] || payload.accent_callout || script[2] || campaign.product_name,
-    payload.payoff || payload.cta || script[3] || `Discover ${campaign.product_name}`,
+  // Use the concept's actual storyboard length (3-6 beats) instead of forcing
+  // every video into a four-beat template.
+  const plans = payload.scene_plan?.slice(0, 6) ?? [];
+  const textLines = (payload.on_screen_text ?? []).filter((line) => line?.trim());
+  const hook = payload.tease || payload.hook || script[0] || `Meet ${campaign.product_name}`;
+  const reveal =
+    payload.reveal ||
+    textLines[0] ||
+    script[1] ||
+    campaign.offer ||
+    `What makes ${campaign.product_name} different`;
+  const proof =
+    textLines[1] ||
+    payload.accent_callout ||
+    script[2] ||
+    campaign.audience ||
+    "Built for the way people actually use it";
+  const payoff =
+    payload.payoff ||
+    payload.cta ||
+    script[script.length - 1] ||
+    `Try ${campaign.product_name}`;
+  const fallbackHeadlines = [hook, reveal, proof, payoff];
+  const fallbackCaptions = [
+    script[0] || payload.hook || hook,
+    script[1] || reveal,
+    script[2] || proof,
+    script[script.length - 1] || payload.cta || payoff,
   ];
+  const defaultKickers = [
+    payload.hook_formula?.replace(/[-_]/g, " ") || "The hook",
+    payload.creative_format?.replace(/[-_]/g, " ") || "The product",
+    "Why it matters",
+    "Next step",
+  ];
+  const sceneCount = Math.min(6, Math.max(3, plans.length || 4));
 
-  return Array.from({ length: 4 }, (_, index) => {
+  return Array.from({ length: sceneCount }, (_, index) => {
     const plan = plans[index];
-    const headline = plan?.overlay?.trim() || fallbackHeadlines[index];
+    const isLast = index === sceneCount - 1;
+    const headline =
+      plan?.overlay?.trim() ||
+      fallbackHeadlines[index % fallbackHeadlines.length] ||
+      campaign.product_name;
+    const caption =
+      plan?.voiceover?.trim() ||
+      fallbackCaptions[index % fallbackCaptions.length] ||
+      headline;
     return {
       headline,
-      caption: plan?.voiceover?.trim() || script[index] || headline,
-      shot: plan?.shot?.trim() || ["Hero product shot", "Close product detail", "Product in context", "Branded end card"][index],
-      action: plan?.action?.trim() || "Hold on the product",
+      caption,
+      kicker: defaultKickers[index % defaultKickers.length],
+      shot:
+        plan?.shot?.trim() ||
+        ["Hero product shot", "Close product detail", "Product in use", "Branded end card"][index % 4],
+      action: plan?.action?.trim() || "Show the product clearly",
       edit: plan?.edit?.trim() || "Clean cut",
-      accent: index === 3 ? payload.cta?.trim().toUpperCase().slice(0, 28) : undefined,
-      closing: index === 3,
+      accent: isLast ? payload.cta?.trim().toUpperCase().slice(0, 28) : undefined,
+      closing: isLast,
     };
   });
 }
@@ -99,7 +172,7 @@ function soundEffectCues(creative: Creative): SoundEffectCue[] {
     ];
   }
   const selectedIndexes = Array.from(
-    new Set([0, Math.ceil((plans.length - 1) / 2), plans.length - 1])
+    new Set([0, Math.floor((plans.length - 1) / 2), plans.length - 1])
   ).slice(0, 3);
   const defaultDescriptions = [
     "A light airy whoosh that opens cleanly, with a soft tactile click at the end",
@@ -116,38 +189,99 @@ function soundEffectCues(creative: Creative): SoundEffectCue[] {
   });
 }
 
+const FORMAT_LAYOUTS: Record<ReelCreativeFormat, SceneLayout[]> = {
+  ugc: ["ugc-cam", "pip-demo", "ugc-cam", "end"],
+  founder_story: ["ugc-cam", "editorial-frame", "proof-quote", "end"],
+  product_demo: ["hero", "pip-demo", "split", "end"],
+  educational: ["kinetic-type", "chapter-card", "chapter-card", "end"],
+  social_proof: ["kinetic-type", "proof-quote", "stat", "end"],
+  trend_remix: ["hero", "kinetic-type", "split", "end"],
+  direct_response: ["hero", "split", "stat", "end"],
+};
+
+const MOTION_ROTATIONS: SceneMotion[][] = [
+  ["zoom-in", "pan-left", "zoom-out", "push-up"],
+  ["pan-right", "zoom-in", "pan-left", "zoom-out"],
+  ["zoom-out", "push-up", "zoom-in", "pan-left"],
+  ["push-up", "pan-right", "zoom-out", "zoom-in"],
+];
+
+const TRANSITION_ROTATIONS: SceneTransition[][] = [
+  ["slide", "fade", "wipe", "fade"],
+  ["wipe", "slide", "fade", "flip"],
+  ["fade", "wipe", "slide", "fade"],
+];
+
+function creativeSeed(creative: Creative): number {
+  let hash = creative.variant || 1;
+  for (let i = 0; i < creative.id.length; i += 1) {
+    hash = (hash * 31 + creative.id.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
 /**
- * Turns the storyboard into an edit: each scene gets a layout, a camera move,
- * a transition and optional handheld shake, read from the shot/edit notes the
- * agent wrote, with varied defaults so the cuts don't all look the same.
+ * Turns the storyboard into a format- and style-aware edit: each creative
+ * format gets a distinct visual blueprint (UGC native cam, educational chapters,
+ * editorial frame, PIP demo, proof quote, etc.) and varied motion choreography.
  */
-function styleScenes(scenes: ReelScene[], creative: Creative): ReelScene[] {
-  const format = creative.payload.creative_format;
-  const defaultMotions: SceneMotion[] = ["zoom-in", "pan-left", "zoom-out", "push-up"];
-  const defaultLayouts: SceneLayout[] = ["hero", "split", "stat", "end"];
+function styleScenes(
+  scenes: ReelScene[],
+  creative: Creative,
+  visualStyle: ReelVisualStyle
+): ReelScene[] {
+  const format = (creative.payload.creative_format ?? "direct_response") as ReelCreativeFormat;
+  const seed = creativeSeed(creative);
+  const baseLayouts = [...(FORMAT_LAYOUTS[format] ?? FORMAT_LAYOUTS.direct_response)];
+  // Editorial and Swiss styles lean on framed gallery layouts rather than dark full-bleed defaults.
+  if ((visualStyle === "editorial" || visualStyle === "swiss") && format === "direct_response") {
+    baseLayouts[1] = "editorial-frame";
+    baseLayouts[2] = visualStyle === "swiss" ? "chapter-card" : "proof-quote";
+  }
+  // Rotate the layout pool by creative seed so two demos (or two UGC cuts)
+  // don't resolve to the identical succession of frames.
+  const middleLayouts = baseLayouts.slice(1, 3);
+  if (middleLayouts.length === 2 && (seed & 1) === 1) {
+    baseLayouts[1] = middleLayouts[1];
+    baseLayouts[2] = middleLayouts[0];
+  }
+
+  const motions = MOTION_ROTATIONS[seed % MOTION_ROTATIONS.length];
+  const transitions = TRANSITION_ROTATIONS[seed % TRANSITION_ROTATIONS.length];
+
   return scenes.map((scene, index) => {
     const notes = scene as ReelScene & { shot?: string; action?: string; edit?: string };
     const text = `${notes.shot ?? ""} ${notes.action ?? ""} ${notes.edit ?? ""}`.toLowerCase();
     const wordCount = scene.headline.trim().split(/\s+/).filter(Boolean).length;
+    const isLast = index === scenes.length - 1;
 
-    let layout: SceneLayout = defaultLayouts[index] ?? "hero";
-    if (index === 1 && wordCount <= 4 && format !== "product_demo") layout = "stat";
-    if (index === 2 && wordCount > 7) layout = "hero";
-    if (index > 0 && index < 3 && /\b(detail|macro|close[- ]?up)\b/.test(text)) layout = "split";
+    let layout: SceneLayout = isLast ? "end" : baseLayouts[index % baseLayouts.length];
+    if (!isLast && index > 0) {
+      if (/\b(proof|quote|review|result|benefit|testimonial)\b/.test(text) && format !== "ugc") {
+        layout = "proof-quote";
+      } else if (/\b(detail|macro|close[- ]?up|demo|feature)\b/.test(text) && format !== "educational") {
+        layout = index % 2 === 1 ? "pip-demo" : "split";
+      } else if (wordCount <= 4 && format === "direct_response" && visualStyle === "bold") {
+        layout = "kinetic-type";
+      }
+    }
 
-    let motion: SceneMotion = defaultMotions[index] ?? "zoom-in";
+    let motion: SceneMotion = motions[index % motions.length] ?? "zoom-in";
     if (/\b(macro|close[- ]?up|detail|push in|zoom in)\b/.test(text)) motion = "zoom-in";
     else if (/\b(wide|establishing|pull back|zoom out)\b/.test(text)) motion = "zoom-out";
     else if (/pan right|left to right/.test(text)) motion = "pan-right";
     else if (/pan left|right to left/.test(text)) motion = "pan-left";
 
-    let transition: SceneTransition | undefined;
+    let transition: SceneTransition = transitions[index % transitions.length] ?? "fade";
     if (/\b(whip|swipe|slide)\b/.test(text)) transition = "slide";
     else if (/\b(flip|spin|twirl)\b/.test(text)) transition = "flip";
     else if (/\b(dissolve|cross[- ]?fade|fade)\b/.test(text)) transition = "fade";
     else if (/\bwipe\b/.test(text)) transition = "wipe";
 
-    const shake = format === "ugc" || /\b(handheld|selfie|shaky|ugc)\b/.test(text);
+    const shake =
+      format === "ugc" ||
+      format === "founder_story" ||
+      /\b(handheld|selfie|shaky|ugc)\b/.test(text);
     return { ...scene, layout, motion, transition, shake };
   });
 }
@@ -162,10 +296,13 @@ function planSceneDurations(scenes: ReelScene[], voiceoverSec: number | null): n
   );
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
   const wantedFrames = voiceoverSec
-    ? Math.ceil((voiceoverSec + 1) * REEL_FPS)
+    ? Math.ceil((voiceoverSec + 0.6) * REEL_FPS)
     : REEL_DURATION_IN_FRAMES;
-  const targetFrames = Math.min(Math.max(REEL_DURATION_IN_FRAMES, wantedFrames), 50 * REEL_FPS);
-  const sceneFrameTotal = targetFrames + (REEL_SCENE_COUNT - 1) * REEL_TRANSITION_DURATION_IN_FRAMES;
+  // Long narrations still get room, but cap runaway exports so one script can't
+  // keep a whole batch rendering for minutes.
+  const targetFrames = Math.min(Math.max(REEL_DURATION_IN_FRAMES, wantedFrames), 30 * REEL_FPS);
+  const sceneFrameTotal =
+    targetFrames + Math.max(0, scenes.length - 1) * REEL_TRANSITION_DURATION_IN_FRAMES;
   return weights.map((weight) =>
     Math.min(
       REEL_MAX_SCENE_FRAMES,
@@ -283,15 +420,140 @@ async function mixAudioTracks(options: {
   await runFfmpeg(args);
 }
 
+interface PreparedMedia {
+  src: string;
+  kind: "image" | "video";
+  durationSec: number | null;
+}
+
+function extractDominantColors(creative: Creative, override?: string[]): string[] {
+  if (override?.length) return override;
+  const raw = creative.payload.vision_notes;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as { dominant_colors?: unknown };
+    if (Array.isArray(parsed.dominant_colors)) {
+      return parsed.dominant_colors
+        .filter((c): c is string => typeof c === "string" && /^#?[0-9a-fA-F]{3,6}$/.test(c.trim()))
+        .slice(0, 4);
+    }
+  } catch {
+    // Ignore malformed vision JSON.
+  }
+  return [];
+}
+
+async function prepareMediaAsset(
+  asset: Asset,
+  origin: string,
+  useVercelSandbox: boolean
+): Promise<PreparedMedia | null> {
+  if (asset.kind === "image") {
+    const bytes = await readAssetBytes(asset);
+    if (!bytes) return null;
+    const src = useVercelSandbox
+      ? await toRenderImageDataUrl(bytes, true)
+      : `data:${asset.mime_type};base64,${bytes.toString("base64")}`;
+    return { src, kind: "image", durationSec: null };
+  }
+
+  const localPath = localAssetPath(asset.storage_path);
+  const durationSec = localPath ? await probeMediaDuration(localPath) : null;
+  return {
+    src: assetUrl(asset, origin),
+    kind: "video",
+    durationSec,
+  };
+}
+
+function buildTechnicalQaReport(input: {
+  durationSec: number;
+  width: number;
+  height: number;
+  expectedWidth: number;
+  expectedHeight: number;
+  bytes: number;
+  audioMode: RenderedAudioMode;
+  hasAudibleAudio: boolean;
+}): ProductionQualityReport {
+  const expectedWidth = input.expectedWidth;
+  const expectedHeight = input.expectedHeight;
+  const dimensionsOk = input.width === expectedWidth && input.height === expectedHeight;
+  const durationOk = input.durationSec >= 5 && input.durationSec <= 65;
+  const sizeOk = input.bytes >= 25_000;
+  const audioOk = input.audioMode !== "silent" && input.hasAudibleAudio;
+
+  const checks: ProductionQualityReport["checks"] = [
+    {
+      label: "Dimensions",
+      passed: dimensionsOk,
+      detail: `${input.width}x${input.height} (expected ${expectedWidth}x${expectedHeight})`,
+    },
+    {
+      label: "Duration",
+      passed: durationOk,
+      detail: `${input.durationSec.toFixed(1)}s`,
+    },
+    {
+      label: "File integrity",
+      passed: sizeOk,
+      detail: `${Math.round(input.bytes / 1024)} KB MP4`,
+    },
+    {
+      label: "Audio track",
+      passed: audioOk,
+      detail: audioOk
+        ? `Audible (${input.audioMode.replace(/_/g, " + ")})`
+        : "Silent export (no voiceover, music, SFX, or audible source audio)",
+    },
+  ];
+
+  const warnings: string[] = [];
+  if (!audioOk) {
+    warnings.push("Video has no audible audio track; configure ElevenLabs or a music bed for higher retention.");
+  }
+  if (!durationOk) {
+    warnings.push(`Duration ${input.durationSec.toFixed(1)}s is outside the 5-65s short-form target.`);
+  }
+  if (!dimensionsOk) {
+    warnings.push(`Unexpected dimensions ${input.width}x${input.height}.`);
+  }
+
+  let score = 100;
+  if (!dimensionsOk) score -= 25;
+  if (!durationOk) score -= 20;
+  if (!sizeOk) score -= 35;
+  if (!audioOk) score -= 10;
+
+  return {
+    score: Math.max(0, score),
+    duration_sec: Math.round(input.durationSec * 10) / 10,
+    width: input.width,
+    height: input.height,
+    has_audio: audioOk,
+    audio_mode: input.audioMode,
+    checks,
+    warnings,
+    inspected_at: new Date().toISOString(),
+  };
+}
+
 /**
- * Renders a platform-ready Remotion reel from the AI script and product asset,
- * mixes configured audio, then stores the MP4 through the shared asset path.
+ * Renders a platform-ready Remotion reel from the AI script and product asset(s),
+ * mixes configured audio, records technical QA, and stores the MP4.
  */
 export async function renderCreativeReel(
   creative: Creative,
   campaign: Campaign,
   productAsset: Asset | null,
-  options: { format?: VideoFormat; style?: AdStyle; origin?: string } = {}
+  options: {
+    format?: VideoFormat;
+    style?: AdStyle;
+    origin?: string;
+    assets?: Asset[];
+    brandColors?: string[];
+    onProgress?: (stage: "preparing" | "rendering" | "audio" | "done", progress?: number) => void;
+  } = {}
 ): Promise<{ creative: Creative; videoAsset: Asset; durationSec: number }> {
   const format: VideoFormat =
     options.format ?? (creative.platform === "youtube" ? "landscape" : "story");
@@ -322,16 +584,30 @@ export async function renderCreativeReel(
     const adCardSrc = useVercelSandbox
       ? await toRenderImageDataUrl(adFrame.buffer)
       : `data:image/png;base64,${adFrame.buffer.toString("base64")}`;
-    const productImage =
-      productAsset?.kind === "image" ? await readAssetBytes(productAsset) : null;
-    let productSrc: string;
-    if (productAsset?.kind === "image" && productImage) {
-      productSrc = useVercelSandbox
-        ? await toRenderImageDataUrl(productImage, true)
-        : `data:${productAsset.mime_type};base64,${productImage.toString("base64")}`;
-    } else {
-      productSrc = productAsset ? assetUrl(productAsset, origin) : adCardSrc;
+
+    const candidateAssets: Asset[] = [];
+    const seenAssetIds = new Set<string>();
+    for (const candidate of [productAsset, ...(options.assets ?? [])]) {
+      if (!candidate || seenAssetIds.has(candidate.id)) continue;
+      seenAssetIds.add(candidate.id);
+      candidateAssets.push(candidate);
+      if (candidateAssets.length >= 6) break;
     }
+
+    const preparedAssets = (
+      await Promise.all(
+        candidateAssets.map((asset) => prepareMediaAsset(asset, origin, useVercelSandbox))
+      )
+    ).filter((item): item is PreparedMedia => item !== null);
+
+    const primaryMedia: PreparedMedia = preparedAssets[0] ?? {
+      src: productAsset ? assetUrl(productAsset, origin) : adCardSrc,
+      kind: productAsset?.kind ?? "image",
+      durationSec: null,
+    };
+
+    options.onProgress?.("preparing", 0.08);
+
     // Voiceover, music and sound effects come first: the narration's real
     // length decides how long each scene stays on screen.
     const cues = soundEffectCues(creative);
@@ -351,28 +627,83 @@ export async function renderCreativeReel(
     const voiceoverSec = voiceoverPath
       ? await probeMediaDuration(voiceoverPath)
       : null;
-    const reelScenes = styleScenes(extractScenes(creative, campaign), creative);
-    const sceneDurations = planSceneDurations(reelScenes, voiceoverSec);
+    options.onProgress?.("preparing", 0.22);
+
+    const visualStyle: ReelVisualStyle =
+      options.style ??
+      creative.payload.visual_style ??
+      (creative.platform === "youtube"
+        ? "noir"
+        : creative.platform === "tiktok"
+          ? "bold"
+          : "editorial");
+    const creativeFormat = (creative.payload.creative_format ?? "direct_response") as ReelCreativeFormat;
+    const styledScenes = styleScenes(extractScenes(creative, campaign), creative, visualStyle);
+    const sceneDurations = planSceneDurations(styledScenes, voiceoverSec);
+    const plannedDurationSec = reelDuration(sceneDurations) / REEL_FPS;
+    const cueStarts = cues.map((cue) =>
+      Math.min(Math.max(0, cue.startSec), Math.max(0, plannedDurationSec - 0.4))
+    );
+
+    // Assign distinct assets or distinct video timestamp slices per scene so
+    // multi-scene reels don't repeat the exact same static frame.
+    const reelScenes: ReelScene[] = styledScenes.map((scene, index) => {
+      const assigned =
+        preparedAssets.length > 0
+          ? preparedAssets[index % preparedAssets.length]
+          : primaryMedia;
+      let mediaStartSec = 0;
+      if (assigned.kind === "video") {
+        const sceneSec = sceneDurations[index] / REEL_FPS;
+        const clipDuration = assigned.durationSec ?? 16;
+        const usableSpan = Math.max(0, clipDuration - sceneSec - 0.5);
+        mediaStartSec =
+          usableSpan > 1
+            ? Math.round(((usableSpan * index) / Math.max(1, styledScenes.length - 1)) * 10) / 10
+            : 0;
+      }
+      return {
+        ...scene,
+        mediaSrc: assigned.src,
+        mediaKind: assigned.kind,
+        mediaStartSec,
+      };
+    });
+
+    const showChrome =
+      creativeFormat !== "ugc" && creativeFormat !== "founder_story";
+    const brandColors = extractDominantColors(creative, options.brandColors);
+
     const inputProps: ReelProps = {
       brandName: campaign.product_name,
       platform: creative.platform,
       productName: campaign.product_name,
-      productSrc,
-      productKind: productAsset?.kind ?? "image",
+      productSrc: primaryMedia.src,
+      productKind: primaryMedia.kind,
       adCardSrc,
       offer: campaign.offer,
       cta: creative.payload.cta || "Discover it",
       scenes: reelScenes,
       sceneDurations,
+      visualStyle,
+      creativeFormat,
+      brandColors,
+      showChrome,
     };
     const id = compositionId(creative, format);
     const outputPath = join(workDir, `reel-${creative.id}-${format}.mp4`);
+    const profile = renderProfile();
+    const compositionWidth = format === "landscape" ? 1280 : 1080;
+    const compositionHeight = format === "landscape" ? 720 : 1920;
+    const outputWidth = Math.round(compositionWidth * profile.scale);
+    const outputHeight = Math.round(compositionHeight * profile.scale);
     let mp4Buffer: Buffer;
-    let width = format === "landscape" ? 1280 : 1080;
-    let height = format === "landscape" ? 720 : 1920;
+    let width = outputWidth;
+    let height = outputHeight;
     let durationSec = reelDuration(sceneDurations) / REEL_FPS;
 
     if (useVercelSandbox) {
+      options.onProgress?.("rendering", 0.25);
       const sandbox = await createSandbox({ timeoutInMilliseconds: 300_000 });
       try {
         await addBundleToSandbox({ sandbox, bundleDir: REMOTION_BUNDLE_DIR });
@@ -383,10 +714,15 @@ export async function renderCreativeReel(
           codec: "h264",
           audioCodec: "aac",
           pixelFormat: "yuv420p",
-          crf: 20,
-          concurrency: 4,
+          crf: profile.crf,
+          scale: profile.scale,
+          x264Preset: profile.preset,
+          concurrency: profile.concurrency,
           enforceAudioTrack: true,
           logLevel: "error",
+          onProgress: (event) => {
+            options.onProgress?.("rendering", 0.25 + event.overallProgress * 0.6);
+          },
           timeoutInMilliseconds: 120_000,
           outputFile: "/tmp/roam-reel.mp4",
           licenseKey: process.env.REMOTION_LICENSE_KEY,
@@ -396,6 +732,7 @@ export async function renderCreativeReel(
         await sandbox.stop();
       }
     } else {
+      options.onProgress?.("rendering", 0.25);
       const composition = await selectComposition({
         serveUrl: REMOTION_BUNDLE_DIR,
         id,
@@ -407,31 +744,36 @@ export async function renderCreativeReel(
         codec: "h264",
         audioCodec: "aac",
         pixelFormat: "yuv420p",
-        crf: 20,
-        concurrency: Math.max(2, Math.min(8, cpus().length - 1)),
-        x264Preset: "veryfast",
+        crf: profile.crf,
+        scale: profile.scale,
+        concurrency: profile.concurrency,
+        x264Preset: profile.preset,
         enforceAudioTrack: true,
         logLevel: "error",
+        onProgress: (event) => {
+          options.onProgress?.("rendering", 0.25 + event.progress * 0.6);
+        },
         timeoutInMilliseconds: 120_000,
         outputLocation: outputPath,
         inputProps,
       });
       mp4Buffer = await readFile(outputPath);
-      width = composition.width;
-      height = composition.height;
+      // renderMedia's scale option changes the actual encoded dimensions.
+      width = outputWidth;
+      height = outputHeight;
       durationSec = composition.durationInFrames / REEL_FPS;
     }
 
     await writeFile(outputPath, mp4Buffer);
     const sourceAudio =
-      productAsset?.kind === "video"
+      primaryMedia.kind === "video"
         ? await videoHasAudibleAudio(outputPath)
         : false;
     const soundEffects = await Promise.all(
       soundEffectAudio.map(async (audio, index) => {
         const path = join(workDir, `sound-effect-${index}.mp3`);
         await writeFile(path, audio);
-        return { path, startSec: cues[index].startSec + 0.15 };
+        return { path, startSec: (cueStarts[index] ?? cues[index].startSec) + 0.15 };
       })
     );
 
@@ -441,6 +783,8 @@ export async function renderCreativeReel(
       music: Boolean(musicPath),
       soundEffects: soundEffects.length > 0,
     });
+    options.onProgress?.("audio", 0.88);
+    let finalMp4Path = outputPath;
     if (voiceoverPath || musicPath || soundEffects.length > 0) {
       const mixedPath = join(workDir, `reel-${creative.id}-${format}-audio.mp4`);
       await mixAudioTracks({
@@ -453,7 +797,25 @@ export async function renderCreativeReel(
         soundEffects,
       });
       mp4Buffer = await readFile(mixedPath);
+      finalMp4Path = mixedPath;
     }
+
+    const [probedDuration, hasAudibleAudio] = await Promise.all([
+      probeMediaDuration(finalMp4Path).catch(() => null),
+      videoHasAudibleAudio(finalMp4Path).catch(() => false),
+    ]);
+    const actualDurationSec = probedDuration ?? durationSec;
+    options.onProgress?.("done", 1);
+    const productionQa = buildTechnicalQaReport({
+      durationSec: actualDurationSec,
+      width,
+      height,
+      expectedWidth: outputWidth,
+      expectedHeight: outputHeight,
+      bytes: mp4Buffer.length,
+      audioMode,
+      hasAudibleAudio,
+    });
 
     const assetId = crypto.randomUUID();
     const filename = `reel-${creative.id}-${format}.mp4`;
@@ -479,19 +841,20 @@ export async function renderCreativeReel(
       provider: stored.provider,
     });
     const payload = { ...creative.payload };
-    delete payload.production_qa;
     const updated = await updateCreative(creative.id, {
       payload: {
         ...payload,
+        rendered_style: visualStyle,
         rendered_video_id: videoAsset.id,
         rendered_video_url: videoAsset.public_url,
         rendered_video_format: format,
-        rendered_video_duration: durationSec,
+        rendered_video_duration: actualDurationSec,
         rendered_audio_mode: audioMode,
+        production_qa: productionQa,
       },
     });
 
-    return { creative: updated, videoAsset, durationSec };
+    return { creative: updated, videoAsset, durationSec: actualDurationSec };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }

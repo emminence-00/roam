@@ -452,6 +452,15 @@ export async function extractSourceContextFromInstruction(
   }
 }
 
+function campaignCategoryHint(input: GenerateCreativesInput): string {
+  return (input.vision?.product_category ?? input.campaign.name ?? "product").toString();
+}
+function payloadCta(offer: string | undefined, product: string): string {
+  const clean = (offer ?? "").trim();
+  if (clean && clean.length <= 28) return clean;
+  return `Shop ${product}`.slice(0, 28);
+}
+
 function buildFallbackDrafts(
   input: GenerateCreativesInput,
   styleLock: AdStyle
@@ -460,39 +469,46 @@ function buildFallbackDrafts(
   const offer = input.campaign.offer?.trim();
   const audience = input.campaign.audience?.trim();
   const voice = input.campaign.brand_voice?.trim();
-  const tags = [product, "dailycarry", "productreview"]
-    .map((tag) => `#${tag.toLowerCase().replace(/[^a-z0-9]+/g, "")}`)
-    .filter((tag) => tag !== "#");
+  const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 24);
+  const tags = [product, input.vision?.product_category ?? campaignCategoryHint(input), "newfind"]
+    .map((tag) => `#${slug(String(tag))}`)
+    .filter((tag) => tag.length > 2);
 
   return input.platforms.flatMap((platform) => {
     return Array.from({ length: input.variantsPerPlatform }, (_, index) => {
       const framework = COPY_FRAMEWORKS[index % COPY_FRAMEWORKS.length];
-      const visibleDetail = input.vision?.visible_features?.[0] ?? input.campaign.offer ?? "the product itself";
+      const visibleDetail =
+        input.vision?.visible_features?.[index % Math.max(1, input.vision?.visible_features?.length ?? 0)] ??
+        input.vision?.visible_features?.[0] ??
+        offer ??
+        "the detail people notice first";
       const angle = index === 0
-        ? `A closer look at ${visibleDetail}`
-        : `How to evaluate ${product} before buying`;
-      const hookFormula = index === 0 ? "specific-detail" : "buyer-checklist";
+        ? `${visibleDetail}`
+        : `Why ${product} fits ${audience || "real life"}`;
+      const hookFormula = index === 0 ? "specific-detail" : "use-case";
       const creativeFormat = index === 0 ? "product_demo" : "ugc";
-      const audienceLine = audience ? ` Built for ${audience}.` : "";
+      const audienceLine = audience ? ` Made for ${audience}.` : "";
       const offerLine = offer ? ` ${offer}.` : "";
       const voiceLine = voice ? ` Tone: ${voice}.` : "";
       const tease = index === 0
-        ? `Look closely at ${product}`
-        : `Before you choose ${product}, check this`;
-      const reveal = `Show ${visibleDetail} clearly, then explain only what the supplied product information confirms.${audienceLine}${offerLine}`;
+        ? `The ${visibleDetail.toLowerCase()} is the point`
+        : `${product}, in real use`;
+      const reveal = `${product} puts ${visibleDetail.toLowerCase()} front and center.${audienceLine}${offerLine}`;
       const payoff = index === 0
-        ? `See whether ${product} fits what you need.`
-        : `Use these details to decide if ${product} is right for you.`;
+        ? `${offer || `See ${product} up close`}`
+        : `See if ${product} fits your day-to-day.`;
       const scenePlan = index === 0
         ? [
-            { start_sec: 0, duration_sec: 3, shot: "Tight opening product shot", action: "Move from a clean frame into the most distinctive visible detail", overlay: tease, edit: "Immediate close-up, hard cut" },
-            { start_sec: 3, duration_sec: 4, shot: "Feature demonstration", action: `Show ${visibleDetail} without adding unverified claims`, overlay: angle, edit: "Cut on the demonstration" },
-            { start_sec: 7, duration_sec: 4, shot: "Product in context", action: "Show scale, use or finish using supplied footage; otherwise capture a new real demonstration", overlay: payoff, edit: "Hold the final frame for the CTA" },
+            { start_sec: 0, duration_sec: 3, shot: "Tight opening product shot", action: `Open on ${visibleDetail.toLowerCase()} so the viewer knows what this is instantly`, overlay: tease, edit: "Fast push-in, hard cut" , voiceover: `This is ${product}. The first thing you notice is ${visibleDetail.toLowerCase()}.`},
+            { start_sec: 3, duration_sec: 4, shot: "Feature demonstration", action: `Show ${visibleDetail.toLowerCase()} in a real, practical way`, overlay: angle, edit: "Match cut to detail", voiceover: reveal },
+            { start_sec: 7, duration_sec: 4, shot: "Product in context", action: "Show the product being used or placed in context", overlay: payoff, edit: "Hold on a clean end frame", voiceover: payoff },
+            { start_sec: 11, duration_sec: 3, shot: "Branded end card", action: "Clean product frame with clear CTA", overlay: payloadCta(offer, product), edit: "Soft settle", voiceover: `${payloadCta(offer, product)}.` },
           ]
         : [
-            { start_sec: 0, duration_sec: 3, shot: "Creator-to-camera opening", action: "A creator introduces a buyer question in a natural, conversational delivery", overlay: tease, edit: "Handheld opening, direct cut" },
-            { start_sec: 3, duration_sec: 4, shot: "Creator demonstrates the product", action: `Show ${visibleDetail}; use only facts supplied in the brief`, overlay: angle, edit: "Cut between face and product detail" },
-            { start_sec: 7, duration_sec: 4, shot: "Practical decision moment", action: "Summarize who the product may suit without claiming personal experience", overlay: payoff, edit: "End on a clear product shot" },
+            { start_sec: 0, duration_sec: 3, shot: "Creator-style opening", action: "Start with a specific question or moment the product solves", overlay: tease, edit: "Handheld opening, direct cut", voiceover: `If you've been looking at ${product}, here's what actually matters.` },
+            { start_sec: 3, duration_sec: 4, shot: "Product detail in hand", action: `Show ${visibleDetail.toLowerCase()} up close`, overlay: angle, edit: "Cut between face and product", voiceover: reveal },
+            { start_sec: 7, duration_sec: 4, shot: "Real-life context", action: "Place the product in the moment it's made for", overlay: payoff, edit: "Quick context cut", voiceover: `${audience ? `It makes sense for ${audience}.` : `It fits into real life without trying too hard.`}` },
+            { start_sec: 11, duration_sec: 3, shot: "Clear end card", action: "End on product with CTA", overlay: payloadCta(offer, product), edit: "Clean end frame", voiceover: `${payloadCta(offer, product)}.` },
           ];
 
       if (platform === "youtube") {
@@ -759,7 +775,7 @@ export async function generateCreatives(
     "UGC means a believable creator-style concept with natural spoken language, handheld framing, lived-in setting and specific demonstrations. Do not claim a real person used or endorsed the product unless that testimony was supplied. Label invented creator dialogue as a script/concept, never as a real testimonial.",
     "A social-proof concept may only use reviews, ratings, customer quotes or results explicitly present in the supplied brief/assets. If no proof exists, create a demonstration or educational concept instead.",
     "A trend_remix must be based on a source-backed trend in the user brief. Adapt the broad format, pacing, or storytelling mechanic to this brand; do not reproduce another creator's script, exact shot sequence, likeness, watermark, or distinctive edit. If no verified trend source exists, do not pretend a trend is current.",
-    "For every video variant, return exactly 4 timed storyboard scenes because the renderer produces four beats. Use a coherent arc: (1) a specific question/problem, (2) reveal the relevant product detail, (3) demonstrate or explain the evidence-backed benefit, and (4) a concise answer/payoff with a natural CTA. Each scene needs start_sec, duration_sec, a filmable shot, a visible action, a short overlay of 2-6 words, an edit direction, a restrained audio_direction for one sound effect, and a natural spoken voiceover line. Do not repeat the same shot or copy in different scenes. Also return one complete voiceover string containing ONLY the four spoken lines in order (no timestamps, scene labels, or stage directions), paced naturally to finish within about 13 seconds. Make scenes executable with supplied assets or explicitly say what new footage must be captured; never imply missing footage already exists.",
+    "For every video variant, return between 3 and 6 timed storyboard scenes. The renderer follows your storyboard length instead of forcing a fixed four-beat template. Choose the beat count that fits the concept: a simple product question may need 3 beats, a demo or story may need 5-6. Build a coherent arc that opens on a specific question/problem, reveals the relevant product detail, demonstrates or explains the evidence-backed benefit, and lands a concise payoff with a natural CTA. Each scene needs start_sec, duration_sec, a filmable shot, a visible action, a short overlay of 2-6 words, an edit direction, a restrained audio_direction for one sound effect, and a natural spoken voiceover line. Do not repeat the same shot or copy in different scenes. Also return one complete voiceover string containing ONLY the spoken lines in order (no timestamps, scene labels, or stage directions), paced naturally to finish within about 13 seconds. Make scenes executable with supplied assets or explicitly say what new footage must be captured; never imply missing footage already exists.",
     "Use distinct opening visuals and narrative structures between variants. Do not use generic text beats over the same still image as if they were separate product demonstrations. The overlay and voiceover must work together: the overlay is a short visual anchor, while the voiceover answers the viewer's question with supported specifics.",
   ]
     .filter(Boolean)
@@ -1052,4 +1068,103 @@ export async function reviewCreativeBatch(
     }));
   }
   return output;
+}
+
+export interface CreativeRevisionFeedback {
+  issues: string[];
+  nextActions: string[];
+  visualIssues?: string[];
+  preflightFixes?: string[];
+  brandContext?: string | null;
+  brand?: BrandProfile | null;
+}
+
+/**
+ * Revises an existing creative draft using concrete QA/visual/preflight issues,
+ * returning the updated creative and token spend for autonomous self-critique.
+ */
+export async function reviseCreative(
+  creative: Creative,
+  campaign: Campaign,
+  feedback: CreativeRevisionFeedback
+): Promise<{ creative: Creative; tokensUsed: number }> {
+  const result = await generateStrictJson<{ variant: CreativeDraft }>({
+    system: [
+      "You are Roam's senior creative director revising a short-form ad draft after QA review.",
+      "Fix every named issue directly while keeping the product identity, format, and truthful claims intact.",
+      "Never invent testimonials, metrics, or unverified specs. Avoid hype filler ('game-changer', 'elevate', 'unlock', 'seamless') and em dashes.",
+      "Respond with ONLY valid JSON.",
+    ].join(" "),
+    userPrompt: JSON.stringify({
+      campaign: {
+        product_name: campaign.product_name,
+        offer: campaign.offer,
+        audience: campaign.audience,
+        goal: campaign.goal,
+      },
+      brand_context: feedback.brandContext ?? null,
+      platform: creative.platform,
+      current_draft: {
+        concept_name: creative.payload.concept_name,
+        strategic_angle: creative.payload.strategic_angle,
+        creative_format: creative.payload.creative_format,
+        framework: creative.payload.framework,
+        visual_style: creative.payload.visual_style,
+        hook: creative.payload.hook,
+        caption: creative.payload.caption,
+        script: creative.payload.script,
+        voiceover: creative.payload.voiceover,
+        tease: creative.payload.tease,
+        reveal: creative.payload.reveal,
+        payoff: creative.payload.payoff,
+        on_screen_text: creative.payload.on_screen_text,
+        cta: creative.payload.cta,
+        hashtags: creative.payload.hashtags,
+        youtube_title: creative.payload.youtube_title,
+        youtube_description: creative.payload.youtube_description,
+        thumbnail_text: creative.payload.thumbnail_text,
+        production_notes: creative.payload.production_notes,
+        scene_plan: creative.payload.scene_plan,
+      },
+      qa_feedback: {
+        creative_issues: feedback.issues,
+        required_actions: feedback.nextActions,
+        visual_issues: feedback.visualIssues ?? [],
+        preflight_fixes: feedback.preflightFixes ?? [],
+      },
+      instructions:
+        "Return {\"variant\": { ... }} with an improved hook, caption, script, voiceover, 4-beat scene_plan (each with start_sec, duration_sec, shot, action, overlay, edit, audio_direction, voiceover), on_screen_text, and cta. Keep overlays 2-6 words and make every scene visibly distinct.",
+    }),
+    maxTokens: 4500,
+  });
+
+  const revisedDraft = coerceDraft(result.data?.variant ?? {});
+  if (!hasCompleteVideoScript(revisedDraft)) {
+    return { creative, tokensUsed: result.tokensUsed };
+  }
+
+  const styleLock: AdStyle =
+    creative.payload.visual_style ?? "editorial";
+  const nextPayload = normalizePayload(
+    {
+      ...revisedDraft,
+      platform: creative.platform,
+      creative_format: revisedDraft.creative_format || creative.payload.creative_format,
+      framework: revisedDraft.framework || creative.payload.framework,
+      visual_style: creative.payload.visual_style,
+    },
+    creative.platform,
+    styleLock
+  );
+  nextPayload.vision_notes = creative.payload.vision_notes;
+  nextPayload.trend_context = creative.payload.trend_context;
+  nextPayload.preflight = scoreCreative({
+    platform: creative.platform,
+    payload: nextPayload,
+    campaign,
+    brand: feedback.brand ?? null,
+  });
+
+  const updated = await updateCreative(creative.id, { payload: nextPayload });
+  return { creative: updated, tokensUsed: result.tokensUsed };
 }

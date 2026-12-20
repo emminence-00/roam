@@ -1,11 +1,11 @@
 import { inngest } from "@/inngest/client";
 import {
-  getCreative,
+  getDailyTokensUsed,
   getSettings,
   listCreatives,
   listCreativeMetrics,
   saveCreativeMetric,
-  updateCreative,
+  saveToolResult,
 } from "@/lib/db";
 import { publishDueScheduledPosts } from "@/lib/creative/publisher";
 import { getPostDetails, isAllowedPlatform } from "@/lib/publishing";
@@ -163,7 +163,20 @@ export async function runVariantJob(campaignId?: string) {
     return { skipped: true, reason: "Assist mode is active. Analytics continue, but Roam will not create autonomous drafts." };
   }
 
-  const allCreatives = await listCreatives();
+  const [allCreatives, dailyTokensUsed] = await Promise.all([
+    listCreatives(),
+    getDailyTokensUsed(),
+  ]);
+  if (
+    settings.daily_token_budget > 0 &&
+    dailyTokensUsed >= settings.daily_token_budget
+  ) {
+    return {
+      skipped: true,
+      reason: `Daily token budget reached (${dailyTokensUsed.toLocaleString()} / ${settings.daily_token_budget.toLocaleString()}).`,
+    };
+  }
+
   const start = startOfDay();
   const autonomousDraftsToday = allCreatives.filter((creative) =>
     creative.payload.autonomous_generated === true &&
@@ -186,6 +199,13 @@ export async function runVariantJob(campaignId?: string) {
 
   const { generateNextVariant } = await import("@/lib/creative/agent");
   const result = await generateNextVariant(campaignId);
+  await saveToolResult("autonomous_variant", {
+    creative_id: result.creative?.id ?? null,
+    platform: result.creative?.platform ?? null,
+    tokens_used: result.tokensUsed ?? 0,
+    run_id: result.runId ?? null,
+    reason: result.reason,
+  });
   return result;
 }
 

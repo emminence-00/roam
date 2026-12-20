@@ -438,15 +438,34 @@ export function AgentCanvas({
             // the same creative (for example after rendering the image).
             if (event.block.kind === "creative" && event.block.creative) {
               const creativeId = event.block.creative.id;
-              const index = msg.blocks.findIndex(
+              // Once the finished MP4 arrives, its progress card is obsolete.
+              const blocks = msg.blocks.filter(
+                (block) =>
+                  !(
+                    block.kind === "video_progress" &&
+                    block.creativeId === creativeId
+                  )
+              );
+              const index = blocks.findIndex(
                 (block) =>
                   block.kind === "creative" && block.creative?.id === creativeId
               );
               if (index !== -1) {
-                const blocks = [...msg.blocks];
                 blocks[index] = event.block;
                 return { ...msg, blocks };
               }
+              return { ...msg, blocks: [...blocks, event.block] };
+            }
+            if (event.block.kind === "video_progress") {
+              const index = msg.blocks.findIndex(
+                (block) =>
+                  block.kind === "video_progress" &&
+                  block.creativeId === event.block.creativeId
+              );
+              const blocks = [...msg.blocks];
+              if (index !== -1) blocks[index] = event.block;
+              else blocks.push(event.block);
+              return { ...msg, blocks };
             }
             return { ...msg, blocks: [...msg.blocks, event.block] };
           });
@@ -1763,6 +1782,9 @@ function CanvasBlockView({
     case "vision":
       return <VisionCard notes={block.notes} />;
 
+    case "video_progress":
+      return <VideoProgressCard block={block} />;
+
     case "creative":
       return (
         <CreativeCard
@@ -1794,8 +1816,21 @@ function CanvasBlockView({
 }
 
 function StepTrail({ steps }: { steps: CanvasStep[] }) {
+  const doneCount = steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  const pct = steps.length ? Math.round((doneCount / steps.length) * 100) : 0;
   return (
-    <ol className="overflow-hidden rounded-md border border-border bg-card">
+    <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="flex items-center justify-between border-b border-border bg-muted/30 px-3 py-1.5 text-[11px]">
+        <span className="font-medium text-foreground">Workflow Progress</span>
+        <span className="font-mono text-muted-foreground">{doneCount}/{steps.length} · {pct}%</span>
+      </div>
+      <div className="h-1 w-full bg-muted">
+        <div
+          className="h-full bg-primary transition-all duration-300"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <ol>
       {steps.map((step, index) => (
         <li
           key={step.id}
@@ -1838,7 +1873,81 @@ function StepTrail({ steps }: { steps: CanvasStep[] }) {
           )}
         </li>
       ))}
-    </ol>
+      </ol>
+    </div>
+  );
+}
+
+function VideoProgressCard({
+  block,
+}: {
+  block: Extract<CanvasBlock, { kind: "video_progress" }>;
+}) {
+  const pct = Math.max(0, Math.min(100, Math.round((block.progress ?? 0) * 100)));
+  const isError = block.stage === "error";
+  const stageLabel = {
+    preparing: "Preparing frames",
+    rendering: "Compositing in Remotion",
+    audio: "Mixing audio",
+    done: "Finalizing",
+    error: "Needs attention",
+  }[block.stage];
+  const shots = block.shots?.length ? block.shots : ["Opening", "Detail", "Proof", "Payoff"];
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-primary/30 bg-card shadow-sm">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-primary/[0.06] px-3 py-2">
+        <div className="flex items-center gap-2 text-xs font-medium">
+          {isError ? (
+            <Film className="size-3.5 text-destructive" />
+          ) : (
+            <Loader2 className="size-3.5 animate-spin text-primary" />
+          )}
+          Building the MP4
+          <span className="font-mono text-[10px] text-muted-foreground">· {stageLabel}</span>
+        </div>
+        <span className="font-mono text-[11px] text-primary">{pct}%</span>
+      </div>
+
+      <div className="h-1.5 w-full overflow-hidden bg-muted">
+        <div
+          className={`h-full transition-all duration-500 ${isError ? "bg-destructive" : "bg-primary"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+
+      <div className="flex gap-2 overflow-hidden px-3 py-3">
+        {shots.slice(0, 5).map((shot, index) => (
+          <div key={`${block.creativeId}-shot-${index}`} className="min-w-0 flex-1 space-y-1.5">
+            <div
+              className="relative aspect-[9/14] overflow-hidden rounded border border-border bg-muted"
+              style={{ animationDelay: `${index * 140}ms` }}
+            >
+              <div className="absolute inset-0 bg-gradient-to-br from-primary/15 via-muted to-secondary/10" />
+              <div className="absolute inset-x-0 top-0 h-px bg-primary/50" />
+              <div className="absolute bottom-2 left-2 right-2 h-1.5 rounded-full bg-foreground/10" />
+              <div className="absolute bottom-4 left-2 right-5 h-1 rounded-full bg-foreground/10" />
+              {block.stage !== "done" && !isError ? (
+                <div className="absolute inset-0 animate-pulse bg-gradient-to-r from-transparent via-background/50 to-transparent" />
+              ) : null}
+              <span className="absolute left-1.5 top-1 font-mono text-[9px] text-muted-foreground">
+                {String(index + 1).padStart(2, "0")}
+              </span>
+            </div>
+            <p className="truncate text-[9px] text-muted-foreground" title={shot}>
+              {shot}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2">
+        <p className="min-w-0 truncate text-[11px] text-muted-foreground">{block.detail}</p>
+        <span className="shrink-0 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+          remotion
+        </span>
+      </div>
+    </div>
   );
 }
 

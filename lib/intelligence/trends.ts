@@ -186,9 +186,14 @@ async function breakDownSignals(
 export async function researchTrendSignals(
   niche: string,
   platform: string,
-  focus?: string
+  focus?: string,
+  options: { fast?: boolean } = {}
 ): Promise<TrendResearchResult> {
-  const queries = buildQueries(niche, platform, focus);
+  // Fast mode (the default for interactive runs) uses two targeted searches
+  // and skips the extra LLM breakdown pass; the ranked sources still ground
+  // the creative brief.
+  const fast = options.fast ?? process.env.ROAM_FAST_RESEARCH !== "false";
+  const queries = buildQueries(niche, platform, focus).slice(0, fast ? 2 : 3);
   const query = queries.join(" | ");
   const researchedAt = new Date().toISOString();
   const apiKey = process.env.TAVILY_API_KEY?.trim();
@@ -250,7 +255,7 @@ export async function researchTrendSignals(
       const metricEvidence = parseMetricEvidence(`${item.title} ${summary}`);
       const relevance = Math.max(0, Math.min(1, bestScore));
       const fresh = recencyScore(publishedAt, now);
-      const recurrence = Math.min(1, matchedQueries.size / 3);
+      const recurrence = Math.min(1, matchedQueries.size / queries.length);
       const hasMetrics = metricEvidence.raw.length > 0;
       const priorityScore = Math.round(100 * (
         relevance * 0.42 + fresh * 0.30 + recurrence * 0.20 + (hasMetrics ? 0.08 : 0)
@@ -274,11 +279,13 @@ export async function researchTrendSignals(
       };
     }).sort((a, b) => b.priorityScore - a.priorityScore).slice(0, 8);
 
-    const signals = await breakDownSignals(ranked, platform);
+    const signals = fast
+      ? ranked.map((signal) => ({ ...signal, breakdown: makeBreakdownFallback() }))
+      : await breakDownSignals(ranked, platform);
     return {
       query, researchedAt, provider: "tavily", platform, niche, signals,
       note: signals.length
-        ? "Roam searched three angles and ranked source-backed references by recency, search relevance, repeat discovery, and whether indexed text mentions metrics. The score is a research priority, not a virality score. Creative breakdowns are based on indexed summaries, not a claim that Roam watched each video."
+        ? `Roam searched ${queries.length} angles and ranked source-backed references by recency, search relevance, repeat discovery, and whether indexed text mentions metrics. The score is a research priority, not a virality score.${fast ? " Detailed breakdowns were skipped for speed." : " Creative breakdowns are based on indexed summaries, not a claim that Roam watched each video."}`
         : "The search provider returned no usable public trend sources for these queries.",
       limitations,
     };
@@ -306,7 +313,8 @@ export interface MarketResearchResult {
 export async function researchMarketLandscape(
   product: string,
   niche: string,
-  productUrl?: string | null
+  productUrl?: string | null,
+  options: { fast?: boolean } = {}
 ): Promise<MarketResearchResult> {
   const researchedAt = new Date().toISOString();
   const apiKey = process.env.TAVILY_API_KEY?.trim();
@@ -314,11 +322,12 @@ export async function researchMarketLandscape(
     provider: "unavailable", researchedAt, competitors: [], categorySignals: [],
     note: "Market research is not configured. Add TAVILY_API_KEY to discover public competitor and category sources.",
   };
+  const fast = options.fast ?? process.env.ROAM_FAST_RESEARCH !== "false";
   const queries = [
     `leading brands competitors alternatives to ${product} ${niche}`,
     `${niche} customer complaints buying questions product comparisons alternatives`,
     `${niche} emerging product trends consumer needs 2026`,
-  ];
+  ].slice(0, fast ? 2 : 3);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 18000);
   try {
