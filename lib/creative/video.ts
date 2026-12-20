@@ -36,6 +36,7 @@ import {
   reelDuration,
 } from "../../remotion/config";
 import type {
+  ArtDirection,
   ReelCreativeFormat,
   ReelProps,
   ReelScene,
@@ -220,6 +221,40 @@ function creativeSeed(creative: Creative): number {
   return hash;
 }
 
+const ART_DIRECTIONS_BY_STYLE: Record<ReelVisualStyle, ArtDirection[]> = {
+  editorial: ["editorial-grid", "documentary", "signal", "swiss-chapter"],
+  swiss: ["swiss-chapter", "editorial-grid", "kinetic", "signal"],
+  noir: ["signal", "documentary", "editorial-grid", "kinetic"],
+  bold: ["kinetic", "documentary", "signal", "editorial-grid"],
+};
+
+function chooseArtDirection(
+  creative: Creative,
+  visualStyle: ReelVisualStyle,
+  seed: number
+): ArtDirection {
+  const text = [
+    creative.payload.concept_name,
+    creative.payload.strategic_angle,
+    creative.payload.framework,
+    creative.payload.creative_format,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (/\b(ugc|creator|honest|raw|review|day in the life|unboxing)\b/.test(text)) {
+    return "documentary";
+  }
+  if (/\b(number|stat|data|proof|result|before after|comparison)\b/.test(text)) {
+    return "signal";
+  }
+  if (/\b(editorial|magazine|detail|craft|design|premium)\b/.test(text)) {
+    return "editorial-grid";
+  }
+  const pool = ART_DIRECTIONS_BY_STYLE[visualStyle] ?? ART_DIRECTIONS_BY_STYLE.editorial;
+  return pool[seed % pool.length];
+}
+
 /**
  * Turns the storyboard into a format- and style-aware edit: each creative
  * format gets a distinct visual blueprint (UGC native cam, educational chapters,
@@ -248,6 +283,7 @@ function styleScenes(
 
   const motions = MOTION_ROTATIONS[seed % MOTION_ROTATIONS.length];
   const transitions = TRANSITION_ROTATIONS[seed % TRANSITION_ROTATIONS.length];
+  const artDirection = chooseArtDirection(creative, visualStyle, seed);
 
   return scenes.map((scene, index) => {
     const notes = scene as ReelScene & { shot?: string; action?: string; edit?: string };
@@ -282,7 +318,14 @@ function styleScenes(
       format === "ugc" ||
       format === "founder_story" ||
       /\b(handheld|selfie|shaky|ugc)\b/.test(text);
-    return { ...scene, layout, motion, transition, shake };
+    return {
+      ...scene,
+      layout,
+      motion,
+      transition,
+      shake,
+      artDirection: isLast ? "end-card" : artDirection,
+    };
   });
 }
 

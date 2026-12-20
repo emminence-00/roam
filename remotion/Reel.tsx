@@ -20,6 +20,7 @@ import {
   REEL_TRANSITION_DURATION_IN_FRAMES,
 } from "./config";
 import type {
+  ArtDirection,
   ReelPlatform,
   ReelProps,
   ReelScene as ReelSceneData,
@@ -1682,6 +1683,597 @@ const EndScene: React.FC<SceneProps> = ({ data, index, totalScenes, props, theme
   );
 };
 
+/* ------------------------------------------------------------- art direction */
+
+const useArtEnter = (delay = 2): number => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  return spring({
+    frame: Math.max(0, frame - delay),
+    fps,
+    config: { damping: 17, stiffness: 150, mass: 0.7 },
+  });
+};
+
+const ArtBackdrop: React.FC<{
+  direction: ArtDirection;
+  theme: ReelTheme;
+  vertical: boolean;
+  duration: number;
+}> = ({ direction, theme, vertical, duration }) => {
+  const frame = useCurrentFrame();
+  const t = interpolate(frame, [0, Math.max(1, duration)], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  if (direction === "signal") {
+    return (
+      <AbsoluteFill style={{ backgroundColor: "#08080B", overflow: "hidden" }}>
+        <AbsoluteFill
+          style={{
+            backgroundImage:
+              "repeating-linear-gradient(0deg, rgba(255,255,255,.035) 0px, rgba(255,255,255,.035) 1px, transparent 1px, transparent 6px), repeating-linear-gradient(90deg, rgba(255,255,255,.025) 0px, rgba(255,255,255,.025) 1px, transparent 1px, transparent 72px)",
+            transform: `translateY(${(frame % 6) - 3}px)`,
+            opacity: 0.75,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            top: `${t * 112 - 12}%`,
+            height: vertical ? 180 : 90,
+            background: `linear-gradient(180deg, transparent, ${theme.accent}22, transparent)`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (direction === "kinetic") {
+    return (
+      <AbsoluteFill style={{ backgroundColor: theme.surface, overflow: "hidden" }}>
+        <div
+          style={{
+            position: "absolute",
+            width: vertical ? 420 : 280,
+            height: vertical ? 420 : 280,
+            top: -140,
+            right: -120,
+            borderRadius: "50%",
+            background: theme.secondary,
+            opacity: 0.5,
+            transform: `translate(${interpolate(t, [0, 1], [0, -70])}px, ${interpolate(t, [0, 1], [0, 50])}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            width: vertical ? 300 : 220,
+            height: vertical ? 300 : 220,
+            bottom: -130,
+            left: -90,
+            background: theme.accent,
+            opacity: 0.32,
+            transform: `rotate(${interpolate(t, [0, 1], [0, 28])}deg)`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (direction === "documentary") {
+    return (
+      <AbsoluteFill style={{ backgroundColor: "#090909", overflow: "hidden" }}>
+        <AbsoluteFill
+          style={{
+            backgroundImage:
+              "radial-gradient(circle at 20% 30%, rgba(255,255,255,.06) 0 1px, transparent 1px), radial-gradient(circle at 72% 64%, rgba(255,255,255,.05) 0 1px, transparent 1px)",
+            backgroundSize: "9px 9px, 13px 13px",
+            opacity: 0.5,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            boxShadow: "inset 0 0 180px rgba(0,0,0,.7)",
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (direction === "swiss-chapter") {
+    return (
+      <AbsoluteFill style={{ backgroundColor: theme.surface, overflow: "hidden" }}>
+        <AbsoluteFill
+          style={{
+            backgroundImage: `linear-gradient(90deg, ${theme.hairline} 1px, transparent 1px)`,
+            backgroundSize: "25% 100%",
+            opacity: 0.55,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            top: vertical ? "18%" : "22%",
+            height: 1,
+            background: theme.hairline,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (direction === "end-card") {
+    return (
+      <AbsoluteFill style={{ backgroundColor: "#0A0A0E", overflow: "hidden" }}>
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: `radial-gradient(circle at 50% 42%, ${theme.accent}2A 0%, transparent 56%)`,
+            transform: `scale(${1.05 + t * 0.1})`,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: theme.surface, overflow: "hidden" }}>
+      <AbsoluteFill
+        style={{
+          backgroundImage: `linear-gradient(90deg, ${theme.hairline} 1px, transparent 1px)`,
+          backgroundSize: "33.333% 100%",
+          opacity: 0.4,
+        }}
+      />
+      <div
+        style={{
+          position: "absolute",
+          top: vertical ? "14%" : "18%",
+          bottom: vertical ? "14%" : "18%",
+          left: vertical ? 46 : 64,
+          width: 1,
+          background: theme.hairline,
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const ArtHeadline: React.FC<{
+  text: string;
+  size: number;
+  theme: ReelTheme;
+  direction: ArtDirection;
+  color?: string;
+  align?: "left" | "center";
+}> = ({ text, size, theme, direction, color = "#FFFFFF", align = "left" }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const words = text.trim().split(/\s+/).filter(Boolean).slice(0, 12);
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        justifyContent: align === "center" ? "center" : "flex-start",
+        gap: `${size * 0.06}px ${size * 0.2}px`,
+        fontFamily:
+          direction === "editorial-grid" || direction === "swiss-chapter"
+            ? theme.headingFont
+            : theme.bodyFont,
+        fontWeight:
+          direction === "kinetic" ? 900 : direction === "signal" ? 800 : theme.headingWeight,
+        fontSize: size,
+        lineHeight: direction === "editorial-grid" ? 1.08 : 0.98,
+        letterSpacing: direction === "signal" ? -size * 0.045 : -size * 0.025,
+        textTransform: direction === "signal" || direction === "kinetic" ? "uppercase" : "none",
+        color,
+      }}
+    >
+      {words.map((word, index) => {
+        const enter = spring({
+          frame: Math.max(0, frame - 3 - index * 2.5),
+          fps,
+          config: { damping: 16, stiffness: 140, mass: 0.7 },
+        });
+        const isLast = index === words.length - 1;
+        const kinetic = direction === "kinetic" && index % 3 === 1;
+        return (
+          <span
+            key={`${index}-${word}`}
+            style={{
+              display: "inline-block",
+              opacity: enter,
+              transform: `translateY(${interpolate(enter, [0, 1], [size * 0.5, 0])}px) rotate(${interpolate(enter, [0, 1], [direction === "kinetic" ? -4 : 0, 0])}deg)`,
+              background: kinetic ? theme.accent : "transparent",
+              color: kinetic ? theme.accentInk : color,
+              padding: kinetic ? `0 ${size * 0.08}px` : 0,
+              WebkitTextStroke:
+                direction === "signal" && isLast
+                  ? `${Math.max(1, size * 0.014)}px ${theme.accent}`
+                  : undefined,
+            }}
+          >
+            {word}
+          </span>
+        );
+      })}
+    </div>
+  );
+};
+
+const ArtScene: React.FC<SceneProps> = ({ data, index, totalScenes, props, theme, duration }) => {
+  const { height, width } = useVideoConfig();
+  const frame = useCurrentFrame();
+  const t = interpolate(frame, [0, Math.max(1, duration)], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const vertical = height > width;
+  const direction = data.artDirection ?? "editorial-grid";
+  const enter = useArtEnter(2);
+  const media = resolveSceneMedia(data, props);
+  const pad = vertical ? 66 : 64;
+  const size = headlineSize(data.headline, vertical, direction === "kinetic" ? 0.92 : 0.76);
+  const kicker = data.kicker || props.creativeFormat?.replace(/_/g, " ") || props.platform;
+
+  const mediaNode = (
+    <Media
+      src={media.src}
+      kind={media.kind}
+      startSec={media.startSec}
+      motion={data.motion ?? "zoom-in"}
+      duration={duration}
+      shake={data.shake}
+      filter={
+        direction === "signal"
+          ? "grayscale(0.72) contrast(1.28)"
+          : direction === "documentary"
+            ? "contrast(1.05) saturate(0.9)"
+            : undefined
+      }
+      scaleBoost={direction === "editorial-grid" ? 1.04 : 1.08}
+    />
+  );
+
+  return (
+    <AbsoluteFill style={{ overflow: "hidden" }}>
+      <ArtBackdrop direction={direction} theme={theme} vertical={vertical} duration={duration} />
+
+      {direction === "editorial-grid" ? (
+        <>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.18 : height * 0.2,
+              left: pad,
+              right: pad,
+              height: vertical ? height * 0.4 : height * 0.5,
+              borderRadius: theme.radius,
+              overflow: "hidden",
+              border: `1px solid ${theme.hairline}`,
+              opacity: enter,
+              transform: `translateY(${interpolate(enter, [0, 1], [46, 0])}px)`,
+            }}
+          >
+            {mediaNode}
+          </div>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.62 : height * 0.72,
+              left: pad,
+              right: pad,
+              opacity: enter,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "baseline", gap: 14, marginBottom: 14 }}>
+              <span style={{ fontFamily: theme.monoFont, fontSize: vertical ? 22 : 16, color: theme.accent }}>
+                {String(index + 1).padStart(2, "0")}
+              </span>
+              <span style={{ fontFamily: theme.monoFont, fontSize: vertical ? 17 : 12, letterSpacing: 3, color: theme.muted, textTransform: "uppercase" }}>
+                {kicker}
+              </span>
+            </div>
+            <ArtHeadline text={data.headline} size={size * 0.78} theme={theme} direction={direction} color={theme.ink} />
+          </div>
+          <div style={{ position: "absolute", left: pad, right: pad, bottom: vertical ? 96 : 48 }}>
+            <Captions text={data.caption} duration={duration} theme={theme} vertical={vertical} variant="editorial" onLightSurface />
+          </div>
+        </>
+      ) : null}
+
+      {direction === "signal" ? (
+        <>
+          <AbsoluteFill style={{ opacity: 0.7 }}>{mediaNode}</AbsoluteFill>
+          <AbsoluteFill
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(4,4,8,.86) 0%, rgba(4,4,8,.28) 46%, rgba(4,4,8,.94) 100%)",
+            }}
+          />
+          <div style={{ position: "absolute", top: vertical ? height * 0.16 : height * 0.16, left: pad, right: pad }}>
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "8px 14px",
+                border: `1px solid ${theme.accent}`,
+                color: theme.accent,
+                fontFamily: theme.monoFont,
+                fontSize: vertical ? 16 : 12,
+                letterSpacing: 3,
+                textTransform: "uppercase",
+              }}
+            >
+              <span style={{ width: 8, height: 8, background: theme.accent }} />
+              {kicker}
+            </div>
+          </div>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.28 : height * 0.3,
+              left: pad,
+              right: pad,
+              transform: `translateX(${interpolate(enter, [0, 1], [34, 0])}px)`,
+              opacity: enter,
+            }}
+          >
+            <ArtHeadline text={data.headline} size={size} theme={theme} direction={direction} />
+          </div>
+          <div style={{ position: "absolute", left: pad, right: pad, bottom: vertical ? 110 : 54 }}>
+            <Captions text={data.caption} duration={duration} theme={theme} vertical={vertical} variant="native" />
+          </div>
+        </>
+      ) : null}
+
+      {direction === "kinetic" ? (
+        <>
+          <AbsoluteFill style={{ opacity: 0.82 }}>{mediaNode}</AbsoluteFill>
+          <AbsoluteFill style={{ background: "linear-gradient(140deg, rgba(8,8,12,.35), rgba(8,8,12,.9))" }} />
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.19 : height * 0.2,
+              left: pad,
+              right: pad,
+              transform: `rotate(${interpolate(frame, [0, duration], [-1.5, 1.5])}deg)`,
+              opacity: enter,
+            }}
+          >
+            <ArtHeadline text={data.headline} size={size * 1.04} theme={theme} direction={direction} />
+          </div>
+          <div
+            style={{
+              position: "absolute",
+              left: pad,
+              top: vertical ? height * 0.55 : height * 0.58,
+              display: "flex",
+              gap: 8,
+            }}
+          >
+            {[0, 1, 2, 3].map((bar) => (
+              <div
+                key={bar}
+                style={{
+                  width: vertical ? 76 : 52,
+                  height: 8,
+                  background: bar === index % 4 ? theme.accent : "rgba(255,255,255,.28)",
+                  transform: `scaleX(${interpolate(t, [0, 1], [0.3, 1])})`,
+                  transformOrigin: "left",
+                }}
+              />
+            ))}
+          </div>
+          <div style={{ position: "absolute", left: pad, right: pad, bottom: vertical ? 104 : 52 }}>
+            <Captions text={data.caption} duration={duration} theme={theme} vertical={vertical} variant="burst" />
+          </div>
+        </>
+      ) : null}
+
+      {direction === "documentary" ? (
+        <>
+          <AbsoluteFill>{mediaNode}</AbsoluteFill>
+          <AbsoluteFill
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(0,0,0,.5) 0%, rgba(0,0,0,.05) 38%, rgba(0,0,0,.86) 100%)",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? 112 : 48,
+              left: pad,
+              right: pad,
+              display: "flex",
+              justifyContent: "space-between",
+              fontFamily: theme.monoFont,
+              fontSize: vertical ? 16 : 12,
+              color: "rgba(255,255,255,.82)",
+              letterSpacing: 2,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <span style={{ width: 9, height: 9, borderRadius: 99, background: "#FF3B30", opacity: frame % 26 < 13 ? 1 : 0.35 }} />
+              REC
+            </span>
+            <span>{String(Math.floor(frame / 24)).padStart(2, "0")}:{String(frame % 24).padStart(2, "0")}</span>
+          </div>
+          <div
+            style={{
+              position: "absolute",
+              left: pad,
+              right: pad,
+              bottom: vertical ? height * 0.3 : height * 0.28,
+              opacity: enter,
+              transform: `translateY(${interpolate(enter, [0, 1], [30, 0])}px)`,
+            }}
+          >
+            <div
+              style={{
+                display: "inline-block",
+                padding: "8px 14px",
+                marginBottom: 18,
+                borderRadius: 8,
+                background: theme.accent,
+                color: theme.accentInk,
+                fontFamily: theme.monoFont,
+                fontSize: vertical ? 16 : 12,
+                fontWeight: 800,
+                letterSpacing: 2,
+                textTransform: "uppercase",
+              }}
+            >
+              {kicker}
+            </div>
+            <ArtHeadline text={data.headline} size={size * 0.7} theme={theme} direction={direction} />
+          </div>
+          <div style={{ position: "absolute", left: pad, right: pad, bottom: vertical ? 118 : 54 }}>
+            <Captions text={data.caption} duration={duration} theme={theme} vertical={vertical} variant="native" align="center" />
+          </div>
+        </>
+      ) : null}
+
+      {direction === "swiss-chapter" ? (
+        <>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.22 : height * 0.24,
+              right: pad,
+              width: vertical ? width * 0.64 : width * 0.45,
+              height: vertical ? height * 0.38 : height * 0.52,
+              overflow: "hidden",
+              border: `1px solid ${theme.hairline}`,
+              opacity: enter,
+            }}
+          >
+            {mediaNode}
+          </div>
+          <div style={{ position: "absolute", left: pad, top: vertical ? height * 0.24 : height * 0.26, right: vertical ? pad : width * 0.52 }}>
+            <span
+              style={{
+                fontFamily: theme.monoFont,
+                fontSize: vertical ? 94 : 68,
+                fontWeight: 900,
+                lineHeight: 0.9,
+                color: theme.accent,
+              }}
+            >
+              {String(index + 1).padStart(2, "0")}
+            </span>
+            <div
+              style={{
+                width: vertical ? 64 : 44,
+                height: vertical ? 12 : 9,
+                background: theme.secondary,
+                marginTop: vertical ? 22 : 16,
+              }}
+            />
+            <div style={{ marginTop: vertical ? 28 : 20, opacity: enter }}>
+              <ArtHeadline text={data.headline} size={size * 0.62} theme={theme} direction={direction} color={theme.ink} />
+            </div>
+          </div>
+          <div style={{ position: "absolute", left: pad, right: vertical ? pad : width * 0.52, bottom: vertical ? 104 : 50 }}>
+            <Captions text={data.caption} duration={duration} theme={theme} vertical={vertical} variant="editorial" onLightSurface />
+          </div>
+        </>
+      ) : null}
+
+      {direction === "end-card" ? (
+        <>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.15 : height * 0.14,
+              left: pad,
+              right: pad,
+              height: vertical ? height * 0.42 : height * 0.48,
+              overflow: "hidden",
+              borderRadius: theme.radius,
+              opacity: enter,
+            }}
+          >
+            {mediaNode}
+          </div>
+          <div
+            style={{
+              position: "absolute",
+              top: vertical ? height * 0.61 : height * 0.65,
+              left: pad,
+              right: pad,
+              textAlign: "center",
+            }}
+          >
+            <p
+              style={{
+                fontFamily: theme.monoFont,
+                fontSize: vertical ? 18 : 13,
+                letterSpacing: 4,
+                color: theme.muted,
+                textTransform: "uppercase",
+                marginBottom: vertical ? 18 : 12,
+              }}
+            >
+              {data.accent || props.cta}
+            </p>
+            <ArtHeadline text={data.headline} size={size * 0.72} theme={theme} direction={direction} align="center" />
+            <div
+              style={{
+                width: interpolate(enter, [0, 1], [0, vertical ? 220 : 150]),
+                height: 6,
+                margin: `${vertical ? 30 : 20}px auto 0`,
+                background: theme.accent,
+              }}
+            />
+          </div>
+          <div style={{ position: "absolute", left: pad, right: pad, bottom: vertical ? 92 : 44 }}>
+            <Captions text={data.caption || props.cta} duration={duration} theme={theme} vertical={vertical} variant="burst" align="center" />
+          </div>
+        </>
+      ) : null}
+
+      {props.showChrome !== false && direction !== "documentary" ? (
+        <div
+          style={{
+            position: "absolute",
+            left: pad,
+            right: pad,
+            bottom: vertical ? 42 : 22,
+            display: "flex",
+            gap: 6,
+          }}
+        >
+          {Array.from({ length: totalScenes }, (_, bar) => (
+            <div
+              key={bar}
+              style={{
+                flex: 1,
+                height: 3,
+                background: bar <= index ? theme.accent : "rgba(255,255,255,.22)",
+                opacity: bar === index ? 1 : 0.45,
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
+    </AbsoluteFill>
+  );
+};
+
 const LAYOUTS: Record<SceneLayout, React.FC<SceneProps>> = {
   hero: HeroScene,
   split: SplitScene,
@@ -1696,6 +2288,7 @@ const LAYOUTS: Record<SceneLayout, React.FC<SceneProps>> = {
 };
 
 const Scene: React.FC<SceneProps> = (sceneProps) => {
+  if (sceneProps.data.artDirection) return <ArtScene {...sceneProps} />;
   const layout: SceneLayout =
     sceneProps.data.layout ?? (sceneProps.data.closing ? "end" : "hero");
   const Layout = LAYOUTS[layout] ?? HeroScene;

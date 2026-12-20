@@ -457,14 +457,15 @@ export function AgentCanvas({
               return { ...msg, blocks: [...blocks, event.block] };
             }
             if (event.block.kind === "video_progress") {
+              const progressBlock = event.block;
               const index = msg.blocks.findIndex(
                 (block) =>
                   block.kind === "video_progress" &&
-                  block.creativeId === event.block.creativeId
+                  block.creativeId === progressBlock.creativeId
               );
               const blocks = [...msg.blocks];
-              if (index !== -1) blocks[index] = event.block;
-              else blocks.push(event.block);
+              if (index !== -1) blocks[index] = progressBlock;
+              else blocks.push(progressBlock);
               return { ...msg, blocks };
             }
             return { ...msg, blocks: [...msg.blocks, event.block] };
@@ -2231,7 +2232,26 @@ function CreativeCard({
             </div>
           )}
 
-          {previewMode === "video" && renderedVideo ? (
+          {busyKey === `video-${creative.id}` ? (
+            <div className="space-y-2 rounded border border-primary/30 bg-primary/[0.06] p-3">
+              <div className="flex items-center gap-2 text-[11px] font-medium">
+                <Loader2 className="size-3.5 animate-spin text-primary" />
+                Rendering MP4 in Remotion…
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(creative.payload.scene_plan ?? []).slice(0, 4).map((scene, index) => (
+                  <div
+                    key={`busy-${creative.id}-${index}`}
+                    className="aspect-[9/14] animate-pulse rounded-sm border border-primary/20 bg-gradient-to-br from-primary/20 via-muted to-secondary/10"
+                    title={scene.shot}
+                  />
+                ))}
+              </div>
+              <p className="text-[10px] leading-relaxed text-muted-foreground">
+                Storyboard frames are being composited. The finished cut will appear here.
+              </p>
+            </div>
+          ) : previewMode === "video" && renderedVideo ? (
             <video
               src={renderedVideo}
               controls

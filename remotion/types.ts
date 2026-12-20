@@ -24,6 +24,15 @@ export type SceneLayout =
 export type SceneMotion = "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "push-up";
 export type SceneTransition = "slide" | "fade" | "wipe" | "flip";
 
+/** Art-directed visual system chosen per concept, not just a theme swap. */
+export type ArtDirection =
+  | "editorial-grid"
+  | "signal"
+  | "kinetic"
+  | "documentary"
+  | "swiss-chapter"
+  | "end-card";
+
 export interface ReelScene {
   headline: string;
   caption: string;
@@ -44,6 +53,8 @@ export interface ReelScene {
   transition?: SceneTransition;
   /** Adds handheld camera shake (UGC-style cuts). */
   shake?: boolean;
+  /** Full art-direction recipe for this beat. */
+  artDirection?: ArtDirection;
 }
 
 export interface ReelProps extends Record<string, unknown> {
